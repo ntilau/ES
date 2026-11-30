@@ -32,11 +32,13 @@ from . import api
 from .core.assemblers import (
     AVSystem,
     FDSystem,
+    FDEigSystem,
     TLEigSystem,
     TMzSystem,
     assemble_em_av_fd,
     assemble_em_e_fd,
     assemble_em_e_fd_dd,
+    assemble_em_e_fd_eig,
     assemble_em_e_fd_nl,
     assemble_em_e_qs,
     assemble_em_e_qs_3d,
@@ -60,6 +62,7 @@ __all__ = [
     "run_em_av_fd",
     "run_em_e_fd",
     "run_em_e_fd_dd",
+    "run_em_e_fd_eig",
     "run_em_e_fd_nl",
     "run_em_e_qs",
     "run_em_e_tl_eig",
@@ -162,7 +165,7 @@ class SolverResult:
     project: str
     assembly: str
     frequencies: List[float] = field(default_factory=list)
-    systems: List["TMzSystem | FDSystem | TLEigSystem"] = field(
+    systems: List["TMzSystem | FDSystem | FDEigSystem | TLEigSystem"] = field(
         default_factory=list
     )
     sparam_files: List[Path] = field(default_factory=list)
@@ -189,11 +192,13 @@ class SolverResult:
             return int(system.dofnum)
         if isinstance(system, AVSystem):
             return int(system.dofnum)
+        if isinstance(system, FDEigSystem):
+            return int(system.dofnum)
         return int(system.dof)
 
     @property
-    def eigen_systems(self) -> List[TLEigSystem]:
-        return [s for s in self.systems if isinstance(s, TLEigSystem)]
+    def eigen_systems(self) -> List[TLEigSystem | FDEigSystem]:
+        return [s for s in self.systems if isinstance(s, (TLEigSystem, FDEigSystem))]
 
     def summary(self) -> str:
         lines = [
@@ -221,6 +226,25 @@ class SolverResult:
                     lines.append(
                         f"    {index}: beta={beta:.6g} alpha={alpha:.6g} "
                         f"kc={kc:.6g}{flag}"
+                    )
+                continue
+            if isinstance(system, FDEigSystem):
+                lines.append(f"  f = {system.freq:.8g} Hz")
+                lines.append(
+                    f"  {system.n_modes} mode(s) from {system.free.size} free "
+                    f"edge DOFs ({system.dirichlet.size} Dirichlet)"
+                )
+                for index, (lam, kc, fres) in enumerate(
+                    zip(
+                        system.eigenvalues,
+                        system.cutoff_wavenumbers,
+                        system.resonant_frequencies,
+                    ),
+                    start=1,
+                ):
+                    lines.append(
+                        f"    {index}: lambda={lam:.6g} kc={kc:.6g} "
+                        f"f_res={fres / 1e9:.6g}GHz"
                     )
                 continue
             if system.S is None:
@@ -849,6 +873,45 @@ def run_em_e_tl_eig(plan: api.RunPlan, log=None) -> SolverResult:
     return result
 
 
+def run_em_e_fd_eig(plan: api.RunPlan, log=None) -> SolverResult:
+    """Driver for 3D domain eigenmodes (EM_EigenModeSolver).
+
+    Solves the generalized eigenproblem S x = lambda T x on a tetrahedral
+    cavity with PerfectE (n x E = 0) boundary conditions, where S is the
+    curl-curl stiffness and T the epsr-weighted mass matrix.  The eigenvalues
+    give the cavity cutoff wavenumbers kc = sqrt(lambda) and the resonant
+    frequencies f_res = c0 * kc / (2*pi).  No Touchstone file is written; the
+    mode table is reported through the result's notes and summary.
+    """
+    options = plan.options
+    result = _new_result(plan)
+
+    t_mesh = time.perf_counter()
+    mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+    _log_mesh(log, mesh, time.perf_counter() - t_mesh)
+    _prepare_output(plan, mesh)
+
+    for freq in result.frequencies:
+        if log is not None:
+            log.frequency(freq)
+            t_freq = time.perf_counter()
+        t_assemble = time.perf_counter()
+        system = assemble_em_e_fd_eig(
+            mesh,
+            freq,
+            options.p_ord,
+            n_modes=options.n_modes or None,
+            shift=options.shift or None,
+            solver=options.eig_solver,
+            eig_tol=options.eig_tol,
+        )
+        result.systems.append(system)
+        if log is not None:
+            log.assembly_and_solve(time.perf_counter() - t_assemble)
+            log.frequency_total(time.perf_counter() - t_freq)
+    return result
+
+
 def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
     """Driver for electrostatics (nodal P1, ``+volt`` Dirichlet values).
 
@@ -942,6 +1005,7 @@ def install() -> None:
     api.DRIVERS.setdefault("em_ez_fd", run_em_ez_fd)
     api.DRIVERS.setdefault("em_e_fd", run_em_e_fd)
     api.DRIVERS.setdefault("em_e_fd_dd", run_em_e_fd_dd)
+    api.DRIVERS.setdefault("em_e_fd_eig", run_em_e_fd_eig)
     api.DRIVERS.setdefault("em_e_fd_nl", run_em_e_fd_nl)
     api.DRIVERS.setdefault("em_e_tl_eig", run_em_e_tl_eig)
     api.DRIVERS.setdefault("em_e_eig_tl", run_em_e_tl_eig)

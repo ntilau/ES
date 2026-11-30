@@ -19,6 +19,7 @@ from .em_e_fd import (
     compute_waveguide_modes,
 )
 from .em_e_fd_dd import assemble_em_e_fd_dd
+from .em_e_fd_eig import FDEigSystem, assemble_em_e_fd_eig
 from .em_e_fd_nl import assemble_em_e_fd_nl
 from .em_e_qs import QSSystem, assemble_em_e_qs, assemble_em_e_qs_3d
 from .em_e_tl_eig import TLEigSystem, assemble_em_e_tl_eig
@@ -29,6 +30,7 @@ __all__ = [
     "AVSystem",
     "FDPort",
     "FDSystem",
+    "FDEigSystem",
     "NullRightHandSideError",
     "compute_waveguide_modes",
     "QSSystem",
@@ -38,6 +40,7 @@ __all__ = [
     "assemble_em_av_fd",
     "assemble_em_e_fd",
     "assemble_em_e_fd_dd",
+    "assemble_em_e_fd_eig",
     "assemble_em_e_fd_nl",
     "assemble_em_e_qs",
     "assemble_em_e_tl_eig",

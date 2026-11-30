@@ -110,7 +110,7 @@ def test_ported_formulations_have_a_driver():
 
     Phases 2, 6, 7, 9, 10, 11 and 12 landed drivers.
     """
-    ported = {"em_av_fd", "em_ez_fd", "em_e_eig_tl", "em_e_fd", "em_e_fd_dd", "em_e_fd_nl", "em_e_tl_eig", "em_e_qs"}
+    ported = {"em_av_fd", "em_ez_fd", "em_e_eig_tl", "em_e_fd", "em_e_fd_dd", "em_e_fd_eig", "em_e_fd_nl", "em_e_tl_eig", "em_e_qs"}
     load_drivers()
     for name in FORMULATION_PHASE:
         if name in ported:
