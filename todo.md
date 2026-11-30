@@ -1,4 +1,4 @@
-# EPCOS Port Status — ElectroSoft (Python `fes` package)
+# Port Status — ElectroSoft (Python `fes` package)
 
 ## Status summary
 
@@ -18,7 +18,7 @@
 
 ## Skipped (per user decision)
 
-The following EPCOS utilities are **skipped** — all depend on the missing `source/fem/lib/` C++ infrastructure (Mat/Solver/AlgSystem/Mesh handlers) or are Windows/GUI-specific, and cannot be ported as standalone Python modules:
+The following utilities are **skipped** — they depend on missing C++ infrastructure (Mat/Solver/AlgSystem/Mesh handlers) or are Windows/GUI-specific, and cannot be ported as standalone Python modules:
 
 - MeshDistorter
 - DX_Converter
@@ -35,8 +35,8 @@ The following EPCOS utilities are **skipped** — all depend on the missing `sou
 ## Blocked
 
 **Phase D — Mesh readers (ANST .hfss/.ansys, CST .tet):**
-- No `.tet` or `.ansys` sample files exist anywhere in the EPCOS checkout.
-- `.hfss` files exist under `EPCOS/examples/` but are complex ACIS CAD geometry data (not raw mesh nodes/elements); parsing them would require reimplementing the HFSS_Parser and geometry kernel from the missing `source/fem/lib/`.
+- No `.tet` or `.ansys` sample files exist anywhere in the source checkout.
+- `.hfss` files exist under the examples directory but are complex ACIS CAD geometry data (not raw mesh nodes/elements); parsing them would require reimplementing the HFSS_Parser and geometry kernel from the missing `source/fem/lib/`.
 - **Needed:** user-provided `.tet` (CST) or `.ansys` (ANSYS) sample files to validate a parser against.
 
 ## New: pCELL import
@@ -51,8 +51,8 @@ Source: `/home/nxf84797/Downloads/Code/pCELL/`
 
 ## Memory files
 
-- `memory/epcos-staged-port-plan.md` — ordered backlog; Phases A–C and TestSVD/AnalyticMesher marked DONE; remaining Phase E utilities marked skipped.
-- `memory/epcos-port-gap.md` — gap analysis; MOR, TestSVD, AnalyticMesher removed from not-ported list.
+- Staged port plan (memory file) — ordered backlog; Phases A–C and TestSVD/AnalyticMesher marked DONE; remaining Phase E utilities marked skipped.
+- Gap analysis (memory file) — MOR, TestSVD, AnalyticMesher removed from not-ported list.
 
 ## Next steps (when samples available)
 
