@@ -1,0 +1,97 @@
+{
+  "generator": "stacked-transformer",
+  "source": "https://rapidpassives.org/generator/stacked-transformer",
+  "reference": "https://github.com/milanofthe/rapidpassives/blob/main/web/src/lib/geometry/stacked_transformer.ts",
+  "units": "\u00b5m",
+  "parameters": {
+    "dout": 250.0,
+    "n1_primary_turns": 3.0,
+    "n2_secondary_turns": 3.0,
+    "sides": 8,
+    "width": 12.0,
+    "spacing": 2.0,
+    "center_tap_primary": false,
+    "center_tap_secondary": false,
+    "via_extent": 8.0,
+    "via_spacing": 0.8,
+    "via_width": 1.0,
+    "via_in_metal": 0.45,
+    "port_spacing": "auto (= spacing)"
+  },
+  "layers": {
+    "primary_winding_windings_m4": [
+      72,
+      0
+    ],
+    "primary_crossing_windings": [
+      71,
+      0
+    ],
+    "primary_via_vias3": [
+      71,
+      44
+    ],
+    "secondary_winding_windings_m2": [
+      70,
+      0
+    ],
+    "secondary_crossing_crossings_m1": [
+      68,
+      0
+    ],
+    "secondary_via_vias2": [
+      69,
+      44
+    ],
+    "centertap": [
+      68,
+      0
+    ]
+  },
+  "polygon_counts_per_layer": {
+    "windings_m4": 10,
+    "windings": 2,
+    "vias3": 96,
+    "windings_m2": 10,
+    "crossings_m1": 2,
+    "vias2": 96
+  },
+  "ports": [
+    {
+      "name": "P+",
+      "x": -7.0,
+      "y": -137.0,
+      "layer": "windings_m4",
+      "role": "signal"
+    },
+    {
+      "name": "P-",
+      "x": 7.0,
+      "y": -137.0,
+      "layer": "windings_m4",
+      "role": "signal"
+    },
+    {
+      "name": "S+",
+      "x": -7.0,
+      "y": 137.0,
+      "layer": "windings_m2",
+      "role": "signal"
+    },
+    {
+      "name": "S-",
+      "x": 7.0,
+      "y": 137.0,
+      "layer": "windings_m2",
+      "role": "signal"
+    }
+  ],
+  "gds": "stacked_transformer.gds",
+  "notes": [
+    "Exact port of the RapidPassives stacked-transformer TypeScript model (buildStackedTransformer / buildWindingPolygons / routingGeometric45 / viaGrid).",
+    "Primary winding on primary_winding (sky130 met5), crossings below, vias between; secondary winding on secondary_winding (sky130 met3), crossings below, vias between.",
+    "Symmetric differential terminals: P+, P- (primary), S+, S- (secondary), plus CT_P/CT_S.",
+    "Center taps are rejected by the RapidPassives validator (CT routing conflicts with winding metal on intermediate layers) and default to OFF.",
+    "Layer numbers are sky130 4-metal defaults \u2014 remap to your PDK before tapeout."
+  ]
+}
