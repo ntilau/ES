@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides project guidance for coding assistants working with this repository.
 
 ElectroSoft is a Python prototyping framework for computational electromagnetics:
 a 2D/3D finite element solver based on the E-field formulation with H(curl)
