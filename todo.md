@@ -14,7 +14,7 @@
 | B | 3D domain eigenmodes (`em_e_fd_eig`) | `fes/core/assemblers/em_e_fd_eig.py`, `fes/drivers.py` | 15 | `1be4c66` |
 | C | Model-order reduction (`fes/core/mor.py`) | `fes/core/mor.py` | 7 | `2fc6c2c` |
 | E | TestSVD utility (`fes/core/svd.py`) | `fes/core/svd.py` | 5 | `8e7d065` |
-| E | AnalyticMesher (`fes/mesh/analytic.py`) | `fes/mesh/analytic.py` | 13 | `e8d4052` |
+| E | mesher (fes/mesh/mesher.py) | `fes/mesh/mesher.py` | 13 | `e8d4052` |
 
 ## Skipped (per user decision)
 
@@ -51,8 +51,8 @@ Source: `/home/nxf84797/Downloads/Code/pCELL/`
 
 ## Memory files
 
-- Staged port plan (memory file) — ordered backlog; Phases A–C and TestSVD/AnalyticMesher marked DONE; remaining Phase E utilities marked skipped.
-- Gap analysis (memory file) — MOR, TestSVD, AnalyticMesher removed from not-ported list.
+- Staged port plan (memory file) — ordered backlog; Phases A–C and svd/mesher marked DONE; remaining Phase E utilities marked skipped.
+- Gap analysis (memory file) — MOR, svd, mesher removed from not-ported list.
 
 ## Next steps (when samples available)
 

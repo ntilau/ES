@@ -1,6 +1,6 @@
-"""Analytic (structured) 3D box mesh generator.
+"""Mesher (structured) 3D box mesh generator.
 
-Port of the EPCOS ``AnalyticMesher`` utility: builds a rectangular box
+Port of the EPCOS ``mesher`` utility: builds a rectangular box
 ``[0, sizeX] x [0, sizeY] x [0, sizeZ]`` subdivided into ``dimX x dimY x dimZ``
 cells, each split into 6 tetrahedra around a body diagonal.  Returns a
 :class:`~fes.mesh.mesh3d.Mesh3D` ready for the FEM assemblers, bypassing
@@ -22,9 +22,9 @@ from .constants import MAX_LABEL
 from .mesh3d import LOCAL_EDGES, LOCAL_FACES, Mesh3D
 from .poly_header import Boundary, Solid
 
-__all__ = ["build_analytic_box"]
+__all__ = ["build_mesh"]
 
-#: Boundary label -> face name, matching the EPCOS AnalyticMesher face groups.
+#: Boundary label -> face name, matching the EPCOS mesher face groups.
 _BOUNDARY_LABELS = {
     1: "up",        # y = sizeY
     2: "low",       # y = 0
@@ -55,7 +55,7 @@ def _node_id(ix: int, iy: int, iz: int, ny: int, nz: int) -> int:
     return (ix * ny + iy) * nz + iz
 
 
-def build_analytic_box(
+def build_mesh(
     sizeX: float,
     sizeY: float,
     sizeZ: float,
