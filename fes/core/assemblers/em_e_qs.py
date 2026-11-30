@@ -30,9 +30,15 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg
 
+from ..element_matrix import tetrahedron_jacobian
 from .errors import NullRightHandSideError
+from ..shape3d import shape_3d
 
-__all__ = ["QSSystem", "assemble_em_e_qs"]
+__all__ = [
+    "QSSystem",
+    "assemble_em_e_qs",
+    "assemble_em_e_qs_3d",
+]
 
 
 @dataclass
@@ -123,6 +129,60 @@ def _stiffness_rows(mesh) -> Dict[int, Dict[int, complex]]:
     return rows
 
 
+def _apply_dirichlet(
+    rows: Dict[int, Dict[int, complex]],
+    cols: Dict[int, Dict[int, complex]],
+    dirichlet: np.ndarray,
+    rhs: Dict[int, complex],
+    dof: int,
+) -> np.ndarray:
+    """Dirichlet elimination, sequential in ascending DOF order (oracle semantics).
+
+    Zeroes each Dirichlet row/column, folds eliminated columns into the
+    right-hand side, and places a unit pivot on the diagonal.  Mutates *rows*
+    and *cols* in place and returns the condensed right-hand side.
+
+    The prescribed value of each Dirichlet DOF is captured *before* the
+    elimination loop.  Earlier eliminations must not corrupt it: folding a
+    column using a already-modified ``brhs[d]`` would inject coupling *through*
+    Dirichlet nodes into the free right-hand side, and leaving ``brhs[d]``
+    modified would make the solved value at a Dirichlet node differ from its
+    prescribed voltage.  Each Dirichlet row therefore keeps ``brhs[d] ==
+    prescribed[d]`` so that ``phi[d]`` equals the applied voltage exactly.
+    """
+    brhs = np.zeros(dof, dtype=complex)
+    for d in dirichlet:
+        brhs[int(d)] = rhs.get(int(d), 0.0)
+
+    dirichlet_set = set(int(d) for d in dirichlet)
+    prescribed = {int(d): brhs[int(d)] for d in dirichlet}
+
+    for d in dirichlet:
+        d = int(d)
+        # Zero the row (stored zeros stay in the structure, as in Armadillo).
+        for col in rows.get(d, {}):
+            rows[d][col] = 0.0
+            if col in cols and d in cols[col]:
+                cols[col][d] = 0.0
+        # Eliminate the column.  Fold into free rows only, using the captured
+        # prescribed value so no spurious coupling through Dirichlet nodes is
+        # introduced.  Dirichlet rows are not folded: their column entry is
+        # zeroed here and their whole row is zeroed when their own turn comes.
+        for row, value in list(cols.get(d, {}).items()):
+            if row == d:
+                continue
+            rows.setdefault(row, {})[d] = 0.0
+            cols[d][row] = 0.0
+            if row in dirichlet_set:
+                continue
+            brhs[row] -= value * prescribed[d]
+        # The Dirichlet row keeps its prescribed voltage: phi[d] == prescribed.
+        brhs[d] = prescribed[d]
+        rows.setdefault(d, {})[d] = 1.0
+        cols.setdefault(d, {})[d] = 1.0
+    return brhs
+
+
 def assemble_em_e_qs(
     mesh,
     order: int = 1,
@@ -182,27 +242,111 @@ def assemble_em_e_qs(
             rhs[n1] = complex(value, 0.0)
 
     dirichlet = np.unique(np.asarray(dirichlet, dtype=np.int64))
+    brhs = _apply_dirichlet(rows, cols, dirichlet, rhs, dof)
 
-    # ── Dirichlet elimination (sequential, ascending DOF order) ─────────────
-    brhs = np.zeros(dof, dtype=complex)
-    for d in dirichlet:
-        brhs[int(d)] = rhs.get(int(d), 0.0)
+    # ── sparse assembly ─────────────────────────────────────────────────────
+    a_rows: List[int] = []
+    a_cols: List[int] = []
+    a_vals: List[complex] = []
+    for i, line in rows.items():
+        for j, value in line.items():
+            a_rows.append(i)
+            a_cols.append(j)
+            a_vals.append(value)
 
-    for d in dirichlet:
-        d = int(d)
-        # Zero the row (stored zeros stay in the structure, as in Armadillo).
-        for col in rows.get(d, {}):
-            rows[d][col] = 0.0
-            if col in cols and d in cols[col]:
-                cols[col][d] = 0.0
-        # Eliminate the column and fold it into the right-hand side.
-        for row, value in list(cols.get(d, {}).items()):
-            if row != d:
-                brhs[row] -= value * brhs[d]
-            rows.setdefault(row, {})[d] = 0.0
-            cols[d][row] = 0.0
-        rows.setdefault(d, {})[d] = 1.0
-        cols.setdefault(d, {})[d] = 1.0
+    matrix = sp.csr_matrix(
+        (np.asarray(a_vals, dtype=complex), (a_rows, a_cols)),
+        shape=(dof, dof),
+    )
+    matrix.sum_duplicates()
+
+    b = np.zeros((dof, 1), dtype=complex)
+    for row, value in enumerate(brhs):
+        if value != 0.0:
+            b[row, 0] = value
+    if not np.any(b != 0.0):
+        raise NullRightHandSideError("Null Right Hand Side")
+
+    phi = None
+    if solve:
+        lu = scipy.sparse.linalg.splu(matrix.tocsc())
+        phi = lu.solve(b[:, 0])
+
+    return QSSystem(
+        mesh=mesh,
+        freq=float(freq),
+        order=int(order),
+        dof=dof,
+        A=matrix,
+        B=b,
+        dirichlet=dirichlet,
+        phi=phi,
+        voltages=voltages,
+    )
+
+
+def assemble_em_e_qs_3d(
+    mesh,
+    order: int = 1,
+    voltages: Optional[Mapping[str, float]] = None,
+    *,
+    freq: float = 0.0,
+    solve: bool = True,
+) -> QSSystem:
+    """Assemble (and by default solve) the 3D electrostatic system.
+
+    Nodal P1 tetrahedra: one DOF per mesh node, stiffness
+    ``∫ epsr grad(N_i) . grad(N_j) dV`` accumulated per tetrahedron.
+    Dirichlet values come from ``PerfectE`` boundary faces via ``+volt``.
+
+    The polynomial *order* is accepted for signature symmetry with the other
+    assemblers; the reference C++ always assembles linear nodal elements in
+    electrostatics, so ``+p`` changes nothing here.
+    """
+    voltages = dict(voltages or {})
+    dof = int(mesh.n_nodes)
+    mesh.build_topology()
+
+    # ── nodal P1 stiffness, one tetrahedron at a time ───────────────────────
+    # For linear shape functions the gradient is constant over a tet, so a
+    # single quadrature point is exact: Ke = V * epsr * gradN @ gradN.T.
+    rows: Dict[int, Dict[int, complex]] = {}
+    centre = np.array([[0.25, 0.25, 0.25]])
+    for tet_id in range(mesh.n_tetras):
+        geo = mesh.tet_geo(tet_id)
+        det_j, inv_j = tetrahedron_jacobian(geo)
+        volume = det_j / 6.0
+        solid = mesh.material_for_tet(tet_id)
+        epsr = 1.0 if solid is None else float(solid.epsr)
+        grad = shape_3d(1, centre, inv_j).dNs[0]  # (4, 3) physical gradients
+        ke = volume * epsr * (grad @ grad.T)
+        nodes = [int(n) for n in mesh.tetras[tet_id]]
+        for i in range(4):
+            for j in range(4):
+                _add_entry(rows, nodes[i], nodes[j], complex(ke[i, j]))
+
+    cols: Dict[int, Dict[int, complex]] = {}
+    for i, line in rows.items():
+        for j, value in line.items():
+            cols.setdefault(j, {})[i] = value
+
+    # ── PerfectE voltages on boundary faces ─────────────────────────────────
+    bc_types, bc_names = _bc_maps(mesh.boundaries)
+    dirichlet: List[int] = []
+    rhs: Dict[int, complex] = {}
+    for boundary in mesh.boundaries:
+        if bc_types.get(int(boundary.label)) != "PerfectE":
+            continue
+        value = float(voltages.get(boundary.name, 0.0))
+        for face_id in mesh.faces_for_boundary(boundary):
+            for node in mesh.faces[face_id]:
+                node = int(node)
+                dirichlet.append(node)
+                if value != 0.0:
+                    rhs[node] = complex(value, 0.0)
+
+    dirichlet = np.unique(np.asarray(dirichlet, dtype=np.int64))
+    brhs = _apply_dirichlet(rows, cols, dirichlet, rhs, dof)
 
     # ── sparse assembly ─────────────────────────────────────────────────────
     a_rows: List[int] = []

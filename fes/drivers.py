@@ -39,6 +39,7 @@ from .core.assemblers import (
     assemble_em_e_fd_dd,
     assemble_em_e_fd_nl,
     assemble_em_e_qs,
+    assemble_em_e_qs_3d,
     assemble_em_e_tl_eig,
     assemble_em_ez_fd,
     compute_waveguide_modes,
@@ -849,11 +850,12 @@ def run_em_e_tl_eig(plan: api.RunPlan, log=None) -> SolverResult:
 
 
 def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
-    """Driver for 2D electrostatics (nodal P1, ``+volt`` Dirichlet values).
+    """Driver for electrostatics (nodal P1, ``+volt`` Dirichlet values).
 
-    The reference C++ assembles once per frequency, solves the non-symmetric system,
-    and writes no Touchstone file (``wave_ports_num = 0``).  The field export
-    is enabled by ``#Formula em_e_qs`` itself: ``detectFormula`` sets
+    2D models use triangular P1 elements; 3D models use tetrahedral P1 elements.
+    The reference C++ assembles once per frequency, solves the non-symmetric
+    system, and writes no Touchstone file (``wave_ports_num = 0``).  The field
+    export is enabled by ``#Formula em_e_qs`` itself: ``detectFormula`` sets
     ``opt->field`` when the tag comes from the model file, which
     :func:`fes.api.plan_run` mirrors.
     """
@@ -861,9 +863,12 @@ def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
     result = _new_result(plan)
 
     t_mesh = time.perf_counter()
-    mesh = mesh_from_poly(
-        plan.model.path, _mesh_switches(plan), h_ord=options.h_ord
-    )
+    if plan.model.dimension == 3:
+        mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+    else:
+        mesh = mesh_from_poly(
+            plan.model.path, _mesh_switches(plan), h_ord=options.h_ord
+        )
     _log_mesh(log, mesh, time.perf_counter() - t_mesh)
     if options.matlab:
         output_dir = Path(plan.options.matlab_dir or plan.output_dir)
@@ -875,13 +880,22 @@ def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
             log.frequency(freq)
             t_freq = time.perf_counter()
         t_assemble = time.perf_counter()
-        system = assemble_em_e_qs(
-            mesh,
-            options.p_ord,
-            options.Vbnd,
-            freq=freq,
-            solve=not options.matlab,
-        )
+        if plan.model.dimension == 3:
+            system = assemble_em_e_qs_3d(
+                mesh,
+                options.p_ord,
+                options.Vbnd,
+                freq=freq,
+                solve=not options.matlab,
+            )
+        else:
+            system = assemble_em_e_qs(
+                mesh,
+                options.p_ord,
+                options.Vbnd,
+                freq=freq,
+                solve=not options.matlab,
+            )
         result.systems.append(system)
         if log is not None:
             log.assembly_and_solve(time.perf_counter() - t_assemble)
@@ -897,16 +911,25 @@ def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
             log.saving_begin()
         t_fields = time.perf_counter()
         if options.field:
+            phi = (
+                system.phi[:, None]
+                if system.phi is not None
+                else np.zeros((system.dof, 1))
+            )
             write_field_vtk(
                 mesh,
-                system.phi[:, None] if system.phi is not None else np.zeros((system.dof, 1)),
+                phi,
                 freq,
                 output_dir / plan.project,
                 assembly=plan.assembly,
                 order=options.p_ord,
             )
         t_fields = time.perf_counter() - t_fields
+        t_sparams = time.perf_counter()
+        _write_sparams(result, plan, output_dir, freq, system, system.n_modes)
+        t_sparams = time.perf_counter() - t_sparams
         if log is not None:
+            log.save_sparams(t_sparams)
             log.save_fields(t_fields)
             log.saving_total(time.perf_counter() - t_save)
             log.frequency_total(time.perf_counter() - t_freq)

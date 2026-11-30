@@ -20,7 +20,7 @@ from .em_e_fd import (
 )
 from .em_e_fd_dd import assemble_em_e_fd_dd
 from .em_e_fd_nl import assemble_em_e_fd_nl
-from .em_e_qs import QSSystem, assemble_em_e_qs
+from .em_e_qs import QSSystem, assemble_em_e_qs, assemble_em_e_qs_3d
 from .em_e_tl_eig import TLEigSystem, assemble_em_e_tl_eig
 from .em_ez_fd import TMzSystem, WavePort, assemble_em_ez_fd
 from .errors import NullRightHandSideError
