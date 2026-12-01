@@ -44,36 +44,78 @@ def data_dir() -> Path:
     return repo_root() / "data"
 
 
+_MESH_SUFFIXES = (".poly", ".tet")
+
+
 def model_path(name: str, data: Path | str | None = None) -> Path:
-    """Resolve a model name (with or without ``.poly``) to an existing file.
+    """Resolve a model name (with or without ``.poly``/``.tet``) to an existing file.
 
     Absolute and existing relative paths are accepted unchanged; bare names are
-    looked up in the data directory.
+    looked up in the data directory.  A name that matches a *directory* in the
+    data directory resolves to a mesh file inside it (``.tet`` preferred over
+    ``.poly``), which is how CST projects ship: ``<project>/<project>.tet``
+    alongside ``bc<project>.tet``.
     """
     raw = Path(name).expanduser()
-    if raw.suffix != ".poly":
-        raw_with_suffix = raw.with_name(raw.name + ".poly")
-    else:
-        raw_with_suffix = raw
+    if raw.is_file():
+        return raw.resolve()
 
-    for candidate in (raw_with_suffix, raw):
+    if raw.suffix in _MESH_SUFFIXES:
+        candidates = [raw]
+    elif raw.is_dir():
+        return _mesh_in_dir(raw)
+    else:
+        candidates = [raw.with_suffix(suffix) for suffix in _MESH_SUFFIXES]
+
+    for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
 
     base = Path(data) if data is not None else data_dir()
-    candidate = base / raw_with_suffix.name
-    if candidate.is_file():
-        return candidate.resolve()
+    stem = raw.stem if raw.suffix in _MESH_SUFFIXES else raw.name
+    for suffix in _MESH_SUFFIXES:
+        candidate = base / (stem + suffix)
+        if candidate.is_file():
+            return candidate.resolve()
+
+    dir_candidate = base / raw.name
+    if dir_candidate.is_dir():
+        return _mesh_in_dir(dir_candidate)
 
     raise FileNotFoundError(
-        f"Model {name!r} not found; looked for {candidate}. "
+        f"Model {name!r} not found; looked for {dir_candidate}[.poly/.tet]. "
         "Use `fes models` to list available models or set FES_DATA."
+    )
+
+
+def _mesh_in_dir(directory: Path) -> Path:
+    """Return a mesh file inside *directory* (``.tet`` preferred over ``.poly``)."""
+    for suffix in _MESH_SUFFIXES:
+        matches = sorted(
+            child for child in directory.glob(f"*{suffix}") if child.is_file()
+        )
+        if matches:
+            return matches[0].resolve()
+    raise FileNotFoundError(
+        f"Directory {directory} contains no {_MESH_SUFFIXES} mesh file"
     )
 
 
 def list_models(data: Path | str | None = None) -> list[str]:
     """Return model stems in *data*, sorted.
+
+    Includes top-level ``.poly``/``.tet`` files and directories that contain a
+    mesh file (e.g. CST project directories).
     """
     base = Path(data) if data is not None else data_dir()
-    names = sorted(p.stem for p in base.glob("*.poly"))
-    return names
+    names = {p.stem for p in base.glob("*.poly")} | {
+        p.stem for p in base.glob("*.tet")
+    }
+    for child in sorted(base.iterdir()):
+        if child.is_dir() and any(
+            matched.is_file()
+            for suffix in _MESH_SUFFIXES
+            for matched in child.glob(f"*{suffix}")
+        ):
+            names.add(child.name)
+    return sorted(names)

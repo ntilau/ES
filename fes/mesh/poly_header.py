@@ -82,6 +82,8 @@ class Boundary:
     h_value: Optional[Tuple[float, float, float]] = None
     #: For ``ConstH`` boundaries: the outward normal vector (nx, ny, nz).
     normal_vec: Optional[Tuple[float, float, float]] = None
+    #: Port impedance in Ohms (used by LumpedPort excitation; default 50).
+    impedance: float = 50.0
 
     def as_dict(self) -> dict:
         return {
@@ -92,6 +94,7 @@ class Boundary:
             "e_value": self.e_value,
             "h_value": self.h_value,
             "normal_vec": self.normal_vec,
+            "impedance": self.impedance,
         }
 
 

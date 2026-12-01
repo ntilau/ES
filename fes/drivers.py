@@ -267,6 +267,20 @@ def _mesh_switches(plan: api.RunPlan) -> Optional[str]:
     return plan.options.poly_cmd or None
 
 
+def _mesh_for_plan(plan: api.RunPlan):
+    """Build the mesh for *plan*.
+
+    CST ``.tet`` models are read directly with :func:`mesh3d_from_cst` (no
+    TetGen needed; an optional ``bc<model>.tet`` beside the mesh supplies the
+    boundary conditions).  Everything else is meshed from its ``.poly`` file.
+    """
+    if Path(plan.model.path).suffix == ".tet":
+        from .mesh.io_cst import mesh3d_from_cst
+
+        return mesh3d_from_cst(plan.model.path, name=plan.model.name)
+    return mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+
+
 def _solve_system(
     mesh,
     freq: float,
@@ -443,7 +457,7 @@ def run_em_av_fd(plan: api.RunPlan, log=None) -> SolverResult:
     result = _new_result(plan)
 
     t_mesh = time.perf_counter()
-    mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+    mesh = _mesh_for_plan(plan)
     _log_mesh(log, mesh, time.perf_counter() - t_mesh)
 
     if options.matlab:
@@ -530,7 +544,7 @@ def run_em_e_fd(plan: api.RunPlan, log=None) -> SolverResult:
     result = _new_result(plan)
 
     t_mesh = time.perf_counter()
-    mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+    mesh = _mesh_for_plan(plan)
     _log_mesh(log, mesh, time.perf_counter() - t_mesh)
 
     if options.matlab:
@@ -614,7 +628,7 @@ def run_em_e_fd_dd(plan: api.RunPlan, log=None) -> SolverResult:
         result.notes.append("+nl harmonic balance is not ported yet (Phase 10)")
 
     t_mesh = time.perf_counter()
-    mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+    mesh = _mesh_for_plan(plan)
     _log_mesh(log, mesh, time.perf_counter() - t_mesh)
 
     if options.matlab:
@@ -698,7 +712,7 @@ def run_em_e_fd_nl(plan: api.RunPlan, log=None) -> SolverResult:
     result = _new_result(plan)
 
     t_mesh = time.perf_counter()
-    mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+    mesh = _mesh_for_plan(plan)
     _log_mesh(log, mesh, time.perf_counter() - t_mesh)
 
     if options.matlab:
@@ -832,7 +846,7 @@ def run_em_e_tl_eig(plan: api.RunPlan, log=None) -> SolverResult:
 
     if plan.model.dimension == 3:
         t_mesh = time.perf_counter()
-        mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+        mesh = _mesh_for_plan(plan)
         _log_mesh(log, mesh, time.perf_counter() - t_mesh)
         result.assembly = "em_e_fd"
         return _run_em_e_fd_eigen(plan, mesh, options, result, log=log)
@@ -887,7 +901,7 @@ def run_em_e_fd_eig(plan: api.RunPlan, log=None) -> SolverResult:
     result = _new_result(plan)
 
     t_mesh = time.perf_counter()
-    mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+    mesh = _mesh_for_plan(plan)
     _log_mesh(log, mesh, time.perf_counter() - t_mesh)
     _prepare_output(plan, mesh)
 
@@ -927,7 +941,7 @@ def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
 
     t_mesh = time.perf_counter()
     if plan.model.dimension == 3:
-        mesh = mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
+        mesh = _mesh_for_plan(plan)
     else:
         mesh = mesh_from_poly(
             plan.model.path, _mesh_switches(plan), h_ord=options.h_ord

@@ -21,7 +21,6 @@ from .core.options import (
 )
 from .mesh.poly_header import ModelInfo, read_poly_metadata
 from .paths import model_path
-
 #: Formulation → phase that supplies its Python driver.
 FORMULATION_PHASE = {
     "em_av_fd": 12,
@@ -107,8 +106,17 @@ class RunPlan:
 
 
 def load_model(name: str, data: Optional[str | Path] = None) -> ModelInfo:
-    """Resolve and read a model's metadata."""
-    return read_poly_metadata(model_path(name, data))
+    """Resolve and read a model's metadata.
+
+    ``.poly`` models are read via :func:`fes.mesh.poly_header.read_poly_metadata`;
+    ``.tet`` (CST) models via :func:`fes.mesh.io_cst.read_cst_metadata`.
+    """
+    path = model_path(name, data)
+    if path.suffix == ".tet":
+        from .mesh.io_cst import read_cst_metadata
+
+        return read_cst_metadata(path, name=name)
+    return read_poly_metadata(path)
 
 
 def formula_is_explicit(options: Options) -> bool:
@@ -261,10 +269,14 @@ def mesh(
     selects the mesher switches; the default ``pq34AfeQ`` is the one the v0.1
     C++ binary used.
 
-    A 3D model is meshed with TetGen, which the original C++ binary runs on every solve and
-    never caches, so no file is written and ``write`` is ignored.  TetGen is an
-    optional shared library; when it is missing this raises :class:`UsageError`
-    pointing at ``tools/build_tetgen.py``.
+    A 3D ``.poly`` model is meshed with TetGen, which the original C++ binary
+    runs on every solve and never caches, so no file is written and ``write``
+    is ignored.  TetGen is an optional shared library; when it is missing this
+    raises :class:`UsageError` pointing at ``tools/build_tetgen.py``.
+
+    A 3D CST model (``.tet`` file, with an optional ``bc<model>.tet`` beside it)
+    is read directly with :func:`fes.mesh.io_cst.mesh3d_from_cst`; no mesher is
+    needed and nothing is written.
     """
     plan = plan_run(
         project, options=options, argv=argv, command="mesh", data=data
@@ -282,6 +294,21 @@ def mesh(
     switches = plan.options.poly_cmd or None
 
     if plan.model.dimension != 2:
+        if Path(plan.model.path).suffix == ".tet":
+            from .mesh.io_cst import mesh3d_from_cst
+
+            mesh = mesh3d_from_cst(plan.model.path, name=plan.model.name)
+            return {
+                "model": plan.model.name,
+                "tet": str(plan.model.path),
+                "dimension": 3,
+                "switches": None,
+                "n_nodes": mesh.n_nodes,
+                "n_faces": mesh.n_faces,
+                "n_edges": mesh.n_edges,
+                "n_tetras": mesh.n_tetras,
+                "cache": None,
+            }
         from .mesh.mesh3d import mesh3d_from_poly
         from .mesh.tetgen_backend import SWITCH_DEFAULT_3D, TetGenUnavailable
 
