@@ -63,12 +63,12 @@ import scipy.sparse as sp
 import scipy.sparse.linalg
 
 from ...constants import C0, PI, Z0
-from ..dof import face_dof_map, vector_dof_count, vector_dof_map
+from ..dof import face_dof_map, vector_dof_count, vector_dof_map_batch
 from .errors import NullRightHandSideError
 from ..element_matrix import (
     Material,
+    bulk_matrices_3d,
     einc_face_vector,
-    element_matrices_3d,
     element_matrices_face,
 )
 from .port_pencil import (
@@ -216,15 +216,26 @@ def _full_symmetric(matrix: sp.spmatrix) -> sp.csr_matrix:
 
 
 def _assemble_bulk(mesh, order: int, k0: float, kk: float, dofnum: int) -> sp.csr_matrix:
-    """``S + k0*Z - kk*T`` over every tetrahedron, upper triangle only."""
-    parts = []
-    for tet_id in range(mesh.n_tetras):
-        material = _material_for_tet(mesh, tet_id)
-        lmat = element_matrices_3d(order, mesh.tet_geo(tet_id), material)
-        block = lmat.S + k0 * lmat.Z - kk * lmat.T
-        v = vector_dof_map(mesh, order, tet_id)
-        parts.append(_upper_triplets(v, block))
-    return _dense_to_sparse(parts, dofnum)
+    """``S + k0*Z - kk*T`` over every tetrahedron, upper triangle only.
+
+    Vectorized: one batched shape-function evaluation, one batched Gram
+    accumulation over all tets (chunked to bound memory), then a single
+    global-DOF upper-triangle mask and one ``coo_matrix`` + ``sum_duplicates``.
+    Triplet order (tet-major, then local-i-major, then local-j-major) matches
+    the scalar loop, so the duplicate-summation order is preserved.
+    """
+    geo_all = mesh.nodes[np.asarray(mesh.tetras, dtype=np.int64)]  # (ntet, 4, 3)
+    materials = [_material_for_tet(mesh, t) for t in range(mesh.n_tetras)]
+    blocks = bulk_matrices_3d(order, geo_all, materials, k0, kk)  # (ntet, numv, numv)
+    v = vector_dof_map_batch(mesh, order)  # (ntet, numv)
+
+    rr = v[:, :, None]  # (ntet, numv, 1)
+    cc = v[:, None, :]  # (ntet, 1, numv)
+    mask = rr <= cc  # global-DOF upper triangle, exactly like _upper_triplets
+    rows = np.broadcast_to(rr, mask.shape)[mask]
+    cols = np.broadcast_to(cc, mask.shape)[mask]
+    vals = blocks[mask]
+    return _dense_to_sparse([(rows, cols, vals)], dofnum)
 
 
 # ── radiation ───────────────────────────────────────────────────────────────
@@ -266,7 +277,7 @@ def _dirichlet(mesh, order: int, doftoLeave: np.ndarray):
                 scalar_parts.append(cdof.s)
                 vector_parts.append(cdof.v)
                 doftoLeave[cdof.v] = False
-        elif bc.type in ("PerfectH", "WavePort", "LumpedPort", "Radiation"):
+        elif bc.type in ("PerfectH", "WavePort", "TerminalPort", "LumpedPort", "Radiation"):
             continue
         else:
             raise ValueError(f"Wrong boundary type: {bc.type}")
@@ -477,7 +488,7 @@ def _port_modes(
 
     mode_vecdof = tmp_edges[tmpDirdofv]
     impedance = 0.0
-    if bc.type == "LumpedPort":
+    if bc.type in ("LumpedPort", "TerminalPort"):
         impedance = float(getattr(bc, "impedance", 50.0))
 
     return FDPort(
@@ -605,7 +616,7 @@ def assemble_em_e_fd(
     dofnum = vector_dof_count(mesh, order)
 
     # Abort on unknown boundary types up front, matching the reference.
-    known = ("PerfectE", "PerfectH", "Radiation", "WavePort", "LumpedPort")
+    known = ("PerfectE", "PerfectH", "Radiation", "WavePort", "TerminalPort", "LumpedPort")
     for bc in mesh.boundaries:
         if bc.type not in known:
             raise ValueError(f"Wrong boundary type: {bc.type}")
@@ -653,11 +664,11 @@ def assemble_em_e_fd(
             matrix = (matrix + part).tocsr()
         boundary_times.append((bc.name, time.perf_counter() - t_stage))
 
-    # WavePort / LumpedPort modal boundaries.
+    # WavePort / TerminalPort / LumpedPort modal boundaries.
     ports: List[FDPort] = []
     port_gammas: Dict[str, np.ndarray] = {}
     for bc in mesh.boundaries:
-        if bc.type not in ("WavePort", "LumpedPort"):
+        if bc.type not in ("WavePort", "TerminalPort", "LumpedPort"):
             continue
         t_stage = time.perf_counter()
         port = _port_modes(

@@ -55,6 +55,7 @@ __all__ = [
     "scalar_dof_map",
     "vector_dof_count",
     "vector_dof_map",
+    "vector_dof_map_batch",
 ]
 
 #: Highest order ``dof.cpp`` implements (both the 2D and the 3D paths).
@@ -331,4 +332,62 @@ def _vector_dof_map_tet(mesh: "Mesh3D", order: int, tet_id: int) -> np.ndarray:
             v[40 + 8 * i + k] = 4 * n_edges + (4 + k) * n_faces + faces[i]
     for k in range(12):
         v[72 + k] = 4 * n_edges + 12 * n_faces + k * n_tetras + tet_id
+    return v
+
+
+def vector_dof_map_batch(mesh: "Mesh3D", order: int) -> np.ndarray:
+    """Return the H(curl) DOF numbers of every tetrahedron, ``(ntet, numv)``.
+
+    Vectorized twin of :func:`_vector_dof_map_tet`: identical arithmetic,
+    applied to the whole ``tet_edges``/``tet_faces`` tables at once.  Row *t* is
+    exactly ``_vector_dof_map_tet(mesh, order, t)``.
+    """
+    order = _checked_order(order)
+    if getattr(mesh, "tet_edges", None) is None or getattr(mesh, "tet_faces", None) is None:
+        raise ValueError(
+            "mesh.tet_edges/tet_faces is empty; run build_tet_connectivity() first"
+        )
+    edges = np.asarray(mesh.tet_edges, dtype=np.int64)  # (ntet, 6)
+    faces = np.asarray(mesh.tet_faces, dtype=np.int64)  # (ntet, 4)
+    ntet = edges.shape[0]
+    n_edges, n_faces, n_tetras = mesh.n_edges, mesh.n_faces, mesh.n_tetras
+    tet_id = np.arange(ntet, dtype=np.int64)
+
+    size = {1: 6, 2: 20, 3: 45, 4: 84}[order]
+    v = np.empty((ntet, size), dtype=np.int64)
+
+    v[:, 0:6] = edges
+    if order == 1:
+        return edges.copy()
+    v[:, 6:12] = n_edges + edges
+
+    # Order-2 face functions: two per face, interleaved (columns 12-19).
+    v[:, 12:20:2] = 2 * n_edges + faces
+    v[:, 13:20:2] = 2 * n_edges + n_faces + faces
+    if order == 2:
+        return v
+
+    # Order-3 face functions: four per face, interleaved (columns 26-41);
+    # then the three volume functions (42-44).
+    v[:, 20:26] = 2 * n_edges + 2 * n_faces + edges
+    for k in range(4):
+        v[:, 26 + k:42 + k:4] = 3 * n_edges + (2 + k) * n_faces + faces
+    v[:, 42] = 3 * n_edges + 6 * n_faces + tet_id
+    v[:, 43] = 3 * n_edges + 6 * n_faces + n_tetras + tet_id
+    v[:, 44] = 3 * n_edges + 6 * n_faces + 2 * n_tetras + tet_id
+    if order == 3:
+        return v
+
+    # Order 4: face types 0-3 interleaved (columns 12-27), edge types 2-3,
+    # face types 4-11 interleaved (columns 40-71), then 12 interior (72-83).
+    v[:, 0:6] = edges
+    v[:, 6:12] = n_edges + edges
+    for k in range(4):
+        v[:, 12 + k:28 + k:4] = 2 * n_edges + k * n_faces + faces
+    v[:, 28:34] = 2 * n_edges + 4 * n_faces + edges
+    v[:, 34:40] = 3 * n_edges + 4 * n_faces + edges
+    for k in range(8):
+        v[:, 40 + k:72 + k:8] = 4 * n_edges + (4 + k) * n_faces + faces
+    for k in range(12):
+        v[:, 72 + k] = 4 * n_edges + 12 * n_faces + k * n_tetras + tet_id
     return v

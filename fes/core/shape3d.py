@@ -28,6 +28,15 @@ Arrays returned by :func:`shape_3d`:
 ``Nv``     shape ``(nq, numv, 3)`` vector basis values
 ``dNv``    shape ``(nq, numv, 3)`` vector curls (zeros where the reference C++
                                    leaves them unset)
+
+Batch mode:
+
+When ``inv_j`` has shape ``(ntet, 3, 3)`` instead of ``(3, 3)`` the basis is
+evaluated for *ntet* tetrahedra at once.  ``Ns`` stays ``(nq, nums)`` (the
+scalar reference basis does not depend on the element map and is shared across
+tetrahedra), while ``dNs`` becomes ``(ntet, nq, nums, 3)`` and ``Nv``/``dNv``
+become ``(ntet, nq, numv, 3)``.  The single-tet path is unchanged and bitwise
+identical to the historical implementation.
 """
 
 from __future__ import annotations
@@ -269,25 +278,61 @@ def _vector_basis3(
 
     ``dl`` holds the *physical* barycentric gradients, because the oracle maps
     ``dNs`` through ``invJ`` before evaluating the vector functions.
+
+    ``dl`` may have shape ``(4, 3)`` (one tetrahedron) or ``(ntet, 4, 3)``
+    (a batch).  In the batch case the returned arrays carry a leading
+    ``ntet`` dimension: ``Nv``/``dNv`` are ``(ntet, nq, numv, 3)`` instead of
+    ``(nq, numv, 3)``.  The single-tet path is unchanged and bitwise identical
+    to the historical implementation.
     """
     n0, n1, n2, n3 = l[:, 0], l[:, 1], l[:, 2], l[:, 3]
-    G = [dl[0], dl[1], dl[2], dl[3]]
+    batched = dl.ndim == 3
+    if batched:
+        ntet = dl.shape[0]
+        G = [dl[:, i:i + 1, :] for i in range(4)]  # (ntet, 1, 3) each
+    else:
+        ntet = 1
+        G = [dl[0], dl[1], dl[2], dl[3]]  # (3,) each
     nq = l.shape[0]
     numv = vector_dof_count_3d(order)
-    Nv = np.zeros((nq, numv, 3))
-    dNv = np.zeros((nq, numv, 3))
+    if batched:
+        Nv = np.zeros((ntet, nq, numv, 3))
+        dNv = np.zeros((ntet, nq, numv, 3))
+    else:
+        Nv = np.zeros((nq, numv, 3))
+        dNv = np.zeros((nq, numv, 3))
 
     def X(i: int, j: int) -> np.ndarray:
-        return np.cross(G[i], G[j])
+        if batched:
+            return np.cross(G[i], G[j])  # (ntet, 1, 3), broadcasts over nq
+        return np.cross(G[i], G[j])  # (3,)
 
     def sc(value: np.ndarray, vector: np.ndarray) -> np.ndarray:
-        return value[:, None] * vector
+        """Outer product of a (nq,) value with a gradient vector.
+
+        *vector* may be ``(3,)`` (single), ``(ntet, 3)`` (constant per tet) or
+        ``(ntet, nq, 3)`` (varies per point and tet).
+        """
+        value = np.asarray(value, dtype=float)
+        vector = np.asarray(vector, dtype=float)
+        if batched:
+            if vector.ndim == 2:  # (ntet, 3): constant across quadrature points
+                return value[None, :, None] * vector[:, None, :]  # (ntet, nq, 3)
+            # (ntet, nq, 3): varies per point and tet
+            return value[None, :, None] * vector  # (ntet, nq, 3)
+        return value[:, None] * vector[None, :]  # (nq, 3)
 
     def col(idx: int, value: np.ndarray) -> None:
-        Nv[:, idx, :] = value
+        if batched:
+            Nv[:, :, idx, :] = value
+        else:
+            Nv[:, idx, :] = value
 
     def curl(idx: int, value: np.ndarray) -> None:
-        dNv[:, idx, :] = value
+        if batched:
+            dNv[:, :, idx, :] = value
+        else:
+            dNv[:, idx, :] = value
 
     # Lowest-order edge functions (Shape.cpp:125-137 / 180-191).
     for k, (i, j) in enumerate(_EDGES3):
@@ -437,8 +482,8 @@ def _vector_basis3(
     tet_face_vert_p4 = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
     for f, (a, b, c) in enumerate(tet_face_vert_p4):
         for k in range(12):
-            N3, C3 = _face_p4(k, l[:, a], l[:, b], l[:, c],
-                              G[a], G[b], G[c])
+            N3, C3 = _face_p4_batch(k, l[:, a], l[:, b], l[:, c],
+                                  G[a], G[b], G[c])
             out = (12 + 4 * f + k) if k < 4 else (40 + 8 * f + (k - 4))
             col(out, N3)
             curl(out, C3)
@@ -470,6 +515,121 @@ def _vector_basis3(
     return Nv, dNv
 
 
+def _face_p4_batch(
+    k: int,
+    l0: np.ndarray,
+    l1: np.ndarray,
+    l2: np.ndarray,
+    gA: np.ndarray,
+    gB: np.ndarray,
+    gC: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Batch variant of :func:`fes.core.shape._face_p4`.
+
+    ``l0, l1, l2`` have shape ``(nq,)``; ``gA, gB, gC`` have shape
+    ``(ntet, 3)`` or ``(ntet, 1, 3)`` (the ``G[i]`` slices from
+    :func:`_vector_basis3`).  Returns ``(N, C)`` each of shape ``(ntet, nq, 3)``.
+    """
+    l0 = np.asarray(l0, dtype=float)
+    l1 = np.asarray(l1, dtype=float)
+    l2 = np.asarray(l2, dtype=float)
+    gA = np.asarray(gA, dtype=float)
+    gB = np.asarray(gB, dtype=float)
+    gC = np.asarray(gC, dtype=float)
+    # Callers pass G[i] which is (ntet, 1, 3); accept (ntet, 3) as well and
+    # normalize to (ntet, 1, 3) so every product below yields (ntet, nq, 3).
+    if gA.ndim == 2:
+        gA = gA[:, None, :]
+    if gB.ndim == 2:
+        gB = gB[:, None, :]
+    if gC.ndim == 2:
+        gC = gC[:, None, :]
+
+    b = l0 * l1 * l2  # (nq,)
+    # gb[t, q] = (l1*l2)[q]*gA[t] + (l0*l2)[q]*gB[t] + (l0*l1)[q]*gC[t]
+    gb = (
+        (l1 * l2)[None, :, None] * gA
+        + (l0 * l2)[None, :, None] * gB
+        + (l0 * l1)[None, :, None] * gC
+    )  # (ntet, nq, 3)
+
+    def sc(value: np.ndarray, vector: np.ndarray) -> np.ndarray:
+        # value (nq,); vector (ntet, 3), (ntet, 1, 3) or (ntet, nq, 3)
+        vector = np.asarray(vector, dtype=float)
+        if vector.ndim == 2:  # (ntet, 3): constant across quadrature points
+            return value[None, :, None] * vector[:, None, :]  # (ntet, nq, 3)
+        return value[None, :, None] * vector  # (ntet, nq, 3)
+
+    def cr(a: np.ndarray, bvec: np.ndarray) -> np.ndarray:
+        # a (ntet, nq, 3) or (ntet, 3); bvec (ntet, 3)
+        return np.cross(np.asarray(a, dtype=float), np.asarray(bvec, dtype=float))
+
+    if k == 0:
+        N = sc(l0 * l1, gC) - sc(l0 * l2, gB)
+        C = cr(sc(l1, gA) + sc(l0, gB), gC) - cr(sc(l2, gA) + sc(l0, gC), gB)
+    elif k == 1:
+        N = sc(l0 * l1, gC) - sc(l1 * l2, gA)
+        C = cr(sc(l1, gA) + sc(l0, gB), gC) - cr(sc(l2, gB) + sc(l1, gC), gA)
+    elif k == 2:
+        N = gb
+        C = np.zeros_like(gb)
+    elif k == 3:
+        N = (
+            -sc(l0 * l1 * (l1 - 2.0 * l2), gC)
+            - sc(l0 * l2 * (2.0 * l1 - l2), gB)
+            + sc(3.0 * l1 * l2 * (l1 - l2), gA)
+        )
+        C = (
+            -4.0 * sc(l1 * (l1 - 2.0 * l2), cr(gA, gC))
+            - 4.0 * sc(l2 * (2.0 * l1 - l2), cr(gA, gB))
+        )
+    elif k == 4:
+        N = (
+            -sc(l0 * l1 * (l0 - 2.0 * l2), gC)
+            - sc(l1 * l2 * (2.0 * l0 - l2), gA)
+            + sc(3.0 * l0 * l2 * (l0 - l2), gB)
+        )
+        C = (
+            -4.0 * sc(l0 * (l0 - 2.0 * l2), cr(gB, gC))
+            + 4.0 * sc(l2 * (2.0 * l0 - l2), cr(gA, gB))
+        )
+    elif k == 5:
+        N = (
+            -sc(l0 * l2 * (l0 - 2.0 * l1), gB)
+            - sc(l1 * l2 * (2.0 * l0 - l1), gA)
+            + sc(3.0 * l0 * l1 * (l0 - l1), gC)
+        )
+        C = (
+            4.0 * sc(l0 * (l0 - 2.0 * l1), cr(gB, gC))
+            + 4.0 * sc(l1 * (2.0 * l0 - l1), cr(gA, gC))
+        )
+    elif k == 6:
+        N = sc(l0, gb) + sc(b, gA)
+        C = np.zeros_like(gb)
+    elif k == 7:
+        N = sc(l1, gb) + sc(b, gB)
+        C = np.zeros_like(gb)
+    elif k == 8:
+        N = sc(b * l0, gB - gA)
+        base = sc(l0, gb) + sc(b, gA)
+        C = cr(base, gB) - cr(base, gA)
+    elif k == 9:
+        N = sc(b * l0, gC - gA)
+        base = sc(l0, gb) + sc(b, gA)
+        C = cr(base, gC) - cr(base, gA)
+    elif k == 10:
+        N = sc(b * l1, gB - gA)
+        base = sc(l1, gb) + sc(b, gB)
+        C = cr(base, gB) - cr(base, gA)
+    elif k == 11:
+        N = sc(b * l1, gC - gA)
+        base = sc(l1, gb) + sc(b, gB)
+        C = cr(base, gC) - cr(base, gA)
+    else:  # pragma: no cover - _face_p4 guarantees 0 <= k <= 11
+        raise ValueError(f"FaceP4 index out of range: {k}")
+    return N, C
+
+
 def shape_3d(
     order: int,
     points: np.ndarray,
@@ -483,15 +643,20 @@ def shape_3d(
         Polynomial order, 1-4.
     points : ndarray, shape (nq, 3)
         Points in reference coordinates ``(x, y, z)``.
-    inv_j : ndarray, shape (3, 3), optional
+    inv_j : ndarray, shape (3, 3) or (ntet, 3, 3), optional
         Inverse of the C++ Jacobian ``J = dNs_ref @ geo``.  When omitted the
-        reference tetrahedron is used (identity mapping).
+        reference tetrahedron is used (identity mapping).  When ``(ntet, 3, 3)``
+        is given the basis is evaluated for *ntet* tetrahedra at once and the
+        returned arrays carry a leading ``ntet`` dimension.
 
     Returns
     -------
     Shape3D
-        ``Ns`` (nq, nums), ``dNs`` (nq, nums, 3), ``Nv`` (nq, numv, 3),
-        ``dNv`` (nq, numv, 3).
+        ``Ns`` (nq, nums) — identical in single and batch mode (shared across
+        tetrahedra),
+        ``dNs`` (nq, nums, 3) or ``(ntet, nq, nums, 3)``,
+        ``Nv`` (nq, numv, 3) or ``(ntet, nq, numv, 3)``,
+        ``dNv`` (nq, numv, 3) or ``(ntet, nq, numv, 3)``.
 
     Raises
     ------
@@ -504,16 +669,22 @@ def shape_3d(
         )
 
     l, dlam_ref = _barycentric3(points)
-    if inv_j is None:
-        inv_j = np.eye(3)
-    inv_j = np.asarray(inv_j, dtype=float)
-    if inv_j.shape != (3, 3):
-        raise ValueError("inv_j must have shape (3, 3)")
-
-    # Physical barycentric gradients (rows), matching dNs = invJ * dNs_ref.
-    dl = dlam_ref @ inv_j.T
+    batched = inv_j is not None and np.asarray(inv_j).ndim == 3
+    if not batched:
+        if inv_j is None:
+            inv_j = np.eye(3)
+        inv_j = np.asarray(inv_j, dtype=float)
+        if inv_j.shape != (3, 3):
+            raise ValueError("inv_j must have shape (3, 3)")
+        dl = dlam_ref @ inv_j.T
+    else:
+        inv_j = np.asarray(inv_j, dtype=float)
+        if inv_j.shape[1:] != (3, 3):
+            raise ValueError("inv_j must have shape (3, 3) or (ntet, 3, 3)")
+        # dl[t] = dlam_ref @ inv_j[t].T  for each tet
+        dl = np.einsum('ab,tcb->tac', dlam_ref, inv_j)  # (ntet, 4, 3)
 
     Ns, dNs_ref = _scalar_basis3(order, l, dlam_ref)
-    dNs = dNs_ref @ inv_j.T
+    dNs = dNs_ref @ inv_j.T if not batched else np.einsum('qik,tjk->tqij', dNs_ref, inv_j)
     Nv, dNv = _vector_basis3(order, l, dl)
     return Shape3D(Ns=Ns, dNs=dNs, Nv=Nv, dNv=dNv)

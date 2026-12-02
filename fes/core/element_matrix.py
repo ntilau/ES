@@ -35,14 +35,14 @@ The committed fixture pins every matrix for orders 1-4 on a skewed tetrahedron a
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Sequence
 
 import numpy as np
 
 from ..constants import Z0
 from .quadrature import quadrature_2d, quadrature_3d
 from .shape import shape_2d
-from .shape3d import shape_3d
+from .shape3d import shape_3d, vector_dof_count_3d
 
 __all__ = [
     "MAX_ASSEMBLY_ORDER",
@@ -249,6 +249,69 @@ def element_matrices_3d(
     s = s_raw * complex(det_j / material.mur)
     t = t_raw * complex(det_j * material.epsr, det_j * material.epsr2)
     return Element3D(S=s, T=t, Z=z)
+
+
+def bulk_matrices_3d(
+    order: int,
+    geo_all: np.ndarray,
+    materials: Sequence[Material],
+    k0: float,
+    kk: float,
+) -> np.ndarray:
+    """Batched ``S + k0*Z - kk*T`` for every tetrahedron.
+
+    Vectorized twin of ``element_matrices_3d`` combined with the assembler's
+    ``block = S + k0*Z - kk*T``.  Returns ``(ntet, numv, numv)`` complex blocks
+    matching the per-tet oracle up to last-ulp rounding (summation over
+    quadrature points is reordered, which stays far below the ``1e-10``
+    assembly tolerance).
+
+    ``geo_all`` is ``(ntet, 4, 3)`` and ``materials`` has one ``Material`` per
+    tet (vacuum defaults for missing labels).  Tets are processed in chunks so
+    the ``(chunk, nq, numv, numv)`` Gram intermediate stays below ~256 MiB.
+    """
+    order = _checked_order(order)
+    geo_all = np.asarray(geo_all, dtype=float)
+    if geo_all.ndim != 3 or geo_all.shape[1:] != (4, 3):
+        raise ValueError("geo_all must have shape (ntet, 4, 3)")
+    ntet = geo_all.shape[0]
+    if len(materials) != ntet:
+        raise ValueError("materials must hold one entry per tet")
+    numv = vector_dof_count_3d(order)
+    points, weights = quadrature_3d(order + 1)
+    weights = np.asarray(weights, dtype=float)
+
+    jac_all = _DNS_REF_3D @ geo_all  # (ntet, 3, 3), J = dNs_ref @ geo
+    det_all = np.abs(np.linalg.det(jac_all))
+    inv_all = np.linalg.inv(jac_all)
+
+    mur = np.array([m.mur for m in materials], dtype=float)
+    epsr = np.array([m.epsr for m in materials], dtype=float)
+    epsr2 = np.array([m.epsr2 for m in materials], dtype=float)
+    sigma = np.array([m.sigma for m in materials], dtype=float)
+
+    nq = points.shape[0]
+    bytes_per_tet = nq * numv * numv * 8
+    chunk = max(1, min(ntet, (256 * 1024 * 1024) // max(bytes_per_tet, 1)))
+
+    blocks = np.empty((ntet, numv, numv), dtype=complex)
+    for start in range(0, ntet, chunk):
+        sl = slice(start, min(start + chunk, ntet))
+        basis = shape_3d(order, points, inv_all[sl])
+        dnv = basis.dNv  # (c, nq, numv, 3) physical curls
+        nv = basis.Nv  # (c, nq, numv, 3) physical values
+        s_raw = np.tensordot(
+            weights, np.matmul(dnv, dnv.transpose(0, 1, 3, 2)), axes=(0, 1)
+        )  # (c, numv, numv): sum_q w * (dNv_q @ dNv_q.T)
+        t_raw = np.tensordot(
+            weights, np.matmul(nv, nv.transpose(0, 1, 3, 2)), axes=(0, 1)
+        )  # (c, numv, numv): sum_q w * (Nv_q @ Nv_q.T)
+        a_s = det_all[sl] / mur[sl]  # (c,) real: S scale
+        c_t = det_all[sl] * (
+            1j * k0 * Z0 * sigma[sl] - kk * (epsr[sl] + 1j * epsr2[sl])
+        )  # (c,) complex: combined T/Z scale
+        blocks[sl] = s_raw * a_s[:, None, None] + t_raw * c_t[:, None, None]
+    return blocks
 
 
 def element_matrices_face(
