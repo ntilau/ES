@@ -34,6 +34,7 @@ __all__ = [
     "_port_reduced_pencil",
     "_port_eigenpairs_dense",
     "_port_eigenpairs_arpack",
+    "_port_eigenpairs_arpack_block",
     "solve_reduced_pencil",
     "postprocess_modes",
     "reference_mode_beta",
@@ -116,6 +117,131 @@ def _port_eigenpairs_arpack(A_tt, B_schur, shift: float, nmodes: int,
     )
     # Deterministic start vector (mirrors the hand-written Arnoldi path), so the
     # Ritz values are reproducible across runs and builds.
+    rng = np.random.default_rng(0)
+    v0 = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    v0 = v0 / np.linalg.norm(v0)
+    k = min(max(nmodes * 6, 16), n - 1)
+    if k < 1:
+        return None
+    ncv = min(2 * k + 1, n - 1)
+    if ncv <= k:
+        return None
+    try:
+        theta, vectors = scipy.sparse.linalg.eigs(
+            operator,
+            k=k,
+            which="LM",
+            ncv=ncv,
+            tol=eig_tol,
+            v0=v0,
+            return_eigenvectors=True,
+        )
+    except scipy.sparse.linalg.ArpackNoConvergence:
+        return None
+    if vectors is None:
+        return None
+    theta = np.asarray(theta, dtype=complex)
+    lam = shift + 1.0 / theta
+    vectors = np.asarray(vectors, dtype=complex)
+    return lam, vectors
+
+
+def _port_eigenpairs_arpack_block(
+    A_tt,
+    Tt2_fv,
+    D,
+    Gf,
+    shift: float,
+    nmodes: int,
+    eig_tol: float = 0.0,
+):
+    """Block-sparse shift-invert ARPACK for large cross-sections.
+
+    Instead of forming the dense Schur complement ``B_schur = Tt2 - G @ D^{-1} @ G^H``
+    (a numt×numt dense matrix that OOMs for large cross-sections like Coaxial),
+    this mirrors the C++ ``eigen::op()``: factor the sparse block system
+
+        M = [ A_tt - shift*Tt2,  -shift*Gf  ]
+            [ Gf.conj().T,       D          ]
+
+    once with SuperLU, then each ARPACK matvec solves
+
+        M [y; w] = [ Tt2_fv @ x; 0 ]
+
+    and returns the edge block ``y[:numt]``.  The Schur complement is applied
+    implicitly through the sparse block solve, so no dense numt×numt matrix is
+    ever formed.
+
+    Returns ``(lam, vectors)`` with edge-only ``vectors`` of shape
+    ``(numt, k)``, or ``None`` when ARPACK does not converge.
+    """
+    n = A_tt.shape[0]
+    numz = D.shape[0]
+    numtot = n + numz
+    if numtot < 2:
+        return None
+
+    # Build the sparse block system M = [A_tt - shift*Tt2, -shift*Gf; Gf^H, D]
+    # (numtot × numtot sparse).  Matches C++: m_factor->factorize(SS - kk*TT).
+    A_block = A_tt - shift * Tt2_fv
+    top_right = -shift * Gf
+    bottom_left = Gf.conj().T
+
+    rows = []
+    cols = []
+    data = []
+
+    def _add_block(block, r_offset, c_offset):
+        if block is None or block.nnz == 0:
+            return
+        b = block.tocoo()
+        rows.append(b.row + r_offset)
+        cols.append(b.col + c_offset)
+        data.append(b.data)
+
+    _add_block(A_block, 0, 0)
+    _add_block(top_right, 0, n)
+    _add_block(bottom_left, n, 0)
+    _add_block(D, n, n)
+
+    if not rows:
+        return None
+    M = sp.coo_matrix(
+        (np.concatenate(data), (np.concatenate(rows), np.concatenate(cols))),
+        shape=(numtot, numtot),
+        dtype=complex,
+    ).tocsc()
+
+    try:
+        lu = scipy.sparse.linalg.splu(M)
+    except RuntimeError:
+        return None
+
+    try:
+        splu_D = scipy.sparse.linalg.splu(D.tocsc())
+    except RuntimeError:
+        return None
+
+    def b_vec(x: np.ndarray) -> np.ndarray:
+        """B * [x; 0] = [Tt2_fv @ x; 0]."""
+        b = np.zeros(numtot, dtype=complex)
+        b[:n] = Tt2_fv @ x
+        return b
+
+    def matvec(x: np.ndarray) -> np.ndarray:
+        """Shift-invert: (M)^{-1} * B * [x; 0], return edge block."""
+        x = np.asarray(x, dtype=complex).reshape(n)
+        b = b_vec(x)
+        try:
+            sol = lu.solve(b)
+        except RuntimeError:
+            return np.zeros(n, dtype=complex)
+        return sol[:n].reshape(n)
+
+    operator = scipy.sparse.linalg.LinearOperator(
+        (n, n), matvec=matvec, dtype=complex
+    )
+
     rng = np.random.default_rng(0)
     v0 = rng.standard_normal(n) + 1j * rng.standard_normal(n)
     v0 = v0 / np.linalg.norm(v0)

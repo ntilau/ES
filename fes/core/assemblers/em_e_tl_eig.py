@@ -66,6 +66,7 @@ from typing import Dict, Optional, Sequence
 
 import numpy as np
 import scipy.sparse as sp
+import scipy.sparse.linalg
 
 from ...constants import C0, PI
 from ..dof import face_dof_map, scalar_dof_count, vector_dof_count
@@ -74,6 +75,7 @@ from .port_pencil import (
     _DBL_MIN,
     _GAMMA_TOL,
     _port_reduced_pencil,
+    _port_eigenpairs_arpack_block,
     postprocess_modes,
     solve_reduced_pencil,
 )
@@ -406,9 +408,6 @@ def assemble_em_e_tl_eig(
             f"got shift={system.shift}"
         )
 
-    if numtot < 5:
-        raise ValueError("Not enough dofs on the cross-section")
-
     if n_modes is not None and n_modes > 0:
         num_modes = min(max(int(n_modes), 1), numtot)
     else:
@@ -421,34 +420,79 @@ def assemble_em_e_tl_eig(
             f"unknown solver {solver!r}; use 'auto', 'dense' or 'arpack'"
         )
 
-    # Same reduced pencil as the waveport: dense port-sized blocks and the
-    # Zhu-Cangellaris Schur complement of the scalar block.
-    tmpA = np.zeros((numtot, numtot), dtype=complex)
-    tmpB = np.zeros((numtot, numtot), dtype=complex)
-    tmpA[:numt, :numt] = (
-        St[free_v][:, free_v] - kk * Tt[free_v][:, free_v]
-    ).toarray()
-    tmpB[:numt, :numt] = Tt2[free_v][:, free_v].toarray()
+    # Threshold above which the dense Schur complement (numt×numt) is too large;
+    # switch to block-sparse ARPACK that factors the sparse block system once
+    # and applies the Schur complement implicitly (matches C++ eigen::op()).
+    SPARSE_THRESHOLD = 3000
+
+    # Build sparse free submatrices directly, avoiding the numtot×numtot dense
+    # allocation that OOMs on large cross-sections (e.g. Coaxial).
+    St_fv = St[free_v][:, free_v].tocsr()
+    Tt_fv = Tt[free_v][:, free_v].tocsr()
+    Tt2_fv = Tt2[free_v][:, free_v].tocsr()
+    A_tt = St_fv - kk * Tt_fv  # sparse numt × numt
+
+    splu_D = None
+    Gf = None
+    D = None
     if numz > 0:
-        Gf = G[free_v][:, free_s].toarray()
-        tmpB[:numt, numt:] = Gf
-        tmpB[numt:, :numt] = Gf.T
-        tmpB[numt:, numt:] = (
-            Sz[free_s][:, free_s] - kk * Tz[free_s][:, free_s]
-        ).toarray()
+        Sz_ss = Sz[free_s][:, free_s].tocsr()
+        Tz_ss = Tz[free_s][:, free_s].tocsr()
+        D = Sz_ss - kk * Tz_ss  # sparse numz × numz
+        try:
+            splu_D = scipy.sparse.linalg.splu(D.tocsc())
+        except RuntimeError:
+            splu_D = None
+        Gf = G[free_v][:, free_s].tocsr()  # sparse numt × numz
 
-    A_tt, B_schur = _port_reduced_pencil(tmpA, tmpB, numt, numz)
-
-    lam, vectors, label = solve_reduced_pencil(
-        A_tt, B_schur, kk, shift, num_modes, eig_tol, solver
+    use_block_sparse = (
+        solver in ("auto", "arpack")
+        and numtot > SPARSE_THRESHOLD
+        and splu_D is not None
     )
+
+    if use_block_sparse:
+        # Block-sparse ARPACK: factor [A_tt - shift*Tt2, -shift*Gf; Gf^H, D]
+        # once, apply Schur complement implicitly through sparse solves.
+        result = _port_eigenpairs_arpack_block(
+            A_tt, Tt2_fv, D, Gf, shift, num_modes, eig_tol
+        )
+        if result is None:
+            # ARPACK did not converge: fall back to dense (forms B_schur).
+            use_block_sparse = False
+
+    if not use_block_sparse:
+        # Dense path: form B_schur as numt×numt only (not numtot×numtot).
+        if numz > 0 and splu_D is not None:
+            D_dense = D.toarray()
+            Gf_dense = Gf.toarray()
+            B_schur = (
+                Tt2_fv.toarray()
+                - Gf_dense @ splu_D.solve(Gf_dense.conj().T)
+            )
+        else:
+            B_schur = Tt2_fv.toarray()
+
+        lam, vectors, label = solve_reduced_pencil(
+            A_tt.toarray(), B_schur, kk, shift, num_modes, eig_tol, solver
+        )
+
+        def apply_B(x):
+            return B_schur @ x
+
+    else:
+        lam, vectors = result
+        label = "arpack"
+
+        def apply_B(x):
+            return Tt2_fv @ x - Gf @ splu_D.solve(Gf.conj().T @ x)
 
     beta, mode_vec, mode_vecf = postprocess_modes(
         kk,
         k0,
         lam,
         vectors,
-        lambda x: B_schur @ x,
+        apply_B,
         num_modes,
         prev_beta=prev_beta,
     )
