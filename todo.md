@@ -3,7 +3,7 @@
 ## Status summary
 
 **Branch:** `main` — up to date with `origin/main` (5 local commits pushed)
-**Test suite:** 536 passed, 0 failed
+**Test suite:** 551 passed, 0 failed
 **Ruff:** clean on all new files
 
 ## Completed phases
@@ -13,6 +13,8 @@
 | A | 3D electrostatics (`em_e_qs`) | `fes/core/assemblers/em_e_qs.py`, `fes/drivers.py` | 14 | `6e1b1fc` |
 | B | 3D domain eigenmodes (`em_e_fd_eig`) | `fes/core/assemblers/em_e_fd_eig.py`, `fes/drivers.py` | 15 | `1be4c66` |
 | C | Model-order reduction (`fes/core/mor.py`) | `fes/core/mor.py` | 7 | `2fc6c2c` |
+| D | CST `.tet` mesh reader (`io_cst`) | `fes/mesh/io_cst.py`, `tests/test_io_cst.py` | 8 | `850fc13` |
+| D | HFSS `.hfss` mesh reader (`io_hfss`) | `fes/mesh/io_hfss.py`, `tests/test_io_hfss.py` | 7 | `6914ff6` |
 | E | TestSVD utility (`fes/core/svd.py`) | `fes/core/svd.py` | 5 | `8e7d065` |
 | E | mesher (fes/mesh/mesher.py) | `fes/mesh/mesher.py` | 13 | `e8d4052` |
 
@@ -34,10 +36,11 @@ The following utilities are **skipped** — they depend on missing C++ infrastru
 
 ## Blocked
 
-**Phase D — Mesh readers (ANST .hfss/.ansys, CST .tet):**
-- No `.tet` or `.ansys` sample files exist anywhere in the source checkout.
-- `.hfss` files exist under the examples directory but are complex ACIS CAD geometry data (not raw mesh nodes/elements); parsing them would require reimplementing the HFSS_Parser and geometry kernel from the missing `source/fem/lib/`.
-- **Needed:** user-provided `.tet` (CST) or `.ansys` (ANSYS) sample files to validate a parser against.
+**Phase D — ANSYS `.ansys` mesh reader:**
+- No `.ansys` sample files exist anywhere in the source checkout.
+- **Needed:** user-provided `.ansys` (ANSYS) sample files to validate a parser against.
+
+**Phase D — CST `.tet` reader and HFSS `.hfss` reader are both DONE** (see Completed phases above).
 
 ## New: pCELL import
 
@@ -56,6 +59,5 @@ Source: `/home/nxf84797/Downloads/Code/pCELL/`
 
 ## Next steps (when samples available)
 
-1. Phase D: CST `.tet` mesh reader → `fes/mesh/` (parser producing `Mesh3D` arrays)
-2. Phase D: ANSYS `.ansys`/`.hfss` reader → `fes/mesh/` (parser producing `Mesh3D` arrays)
-3. Push to `origin/main` is done — no pending commits
+1. Phase D: ANSYS `.ansys` mesh reader → `fes/mesh/` (parser producing `Mesh3D` arrays); blocked pending `.ansys` sample files.
+2. Push to `origin/main` is done — no pending commits.
