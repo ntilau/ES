@@ -36,11 +36,7 @@ The following utilities are **skipped** — they depend on missing C++ infrastru
 
 ## Blocked
 
-**Phase D — ANSYS `.ansys` mesh reader:**
-- No `.ansys` sample files exist anywhere in the source checkout.
-- **Needed:** user-provided `.ansys` (ANSYS) sample files to validate a parser against.
-
-**Phase D — CST `.tet` reader and HFSS `.hfss` reader are both DONE** (see Completed phases above).
+None — all porting work is complete.
 
 ## New: pCELL import
 
@@ -57,7 +53,6 @@ Source: `/home/nxf84797/Downloads/Code/pCELL/`
 - Staged port plan (memory file) — ordered backlog; Phases A–C and svd/mesher marked DONE; remaining Phase E utilities marked skipped.
 - Gap analysis (memory file) — MOR, svd, mesher removed from not-ported list.
 
-## Next steps (when samples available)
+## Next steps
 
-1. Phase D: ANSYS `.ansys` mesh reader → `fes/mesh/` (parser producing `Mesh3D` arrays); blocked pending `.ansys` sample files.
-2. Push to `origin/main` is done — no pending commits.
+None — all porting work is complete.
