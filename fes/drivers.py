@@ -272,12 +272,18 @@ def _mesh_for_plan(plan: api.RunPlan):
 
     CST ``.tet`` models are read directly with :func:`mesh3d_from_cst` (no
     TetGen needed; an optional ``bc<model>.tet`` beside the mesh supplies the
-    boundary conditions).  Everything else is meshed from its ``.poly`` file.
+    boundary conditions).  HFSS projects (``.hfss`` project with
+    ``current.pnt/.fac/.hyd`` beside it) are read directly with
+    :func:`mesh3d_from_hfss`.  Everything else is meshed from its ``.poly`` file.
     """
     if Path(plan.model.path).suffix == ".tet":
         from .mesh.io_cst import mesh3d_from_cst
 
         return mesh3d_from_cst(plan.model.path, name=plan.model.name)
+    if Path(plan.model.path).suffix == ".hfss":
+        from .mesh.io_hfss import mesh3d_from_hfss
+
+        return mesh3d_from_hfss(plan.model.path, name=plan.model.name)
     return mesh3d_from_poly(plan.model.path, _mesh_switches(plan))
 
 

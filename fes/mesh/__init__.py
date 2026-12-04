@@ -1,3 +1,4 @@
+from .io_hfss import mesh3d_from_hfss, read_hfss, read_hfss_metadata
 from .io_poly import read_poly
 from .io_poly import write_poly
 from .poly_header import Boundary, ModelInfo, Solid, read_poly_metadata

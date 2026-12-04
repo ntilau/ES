@@ -44,7 +44,9 @@ def data_dir() -> Path:
     return repo_root() / "data"
 
 
-_MESH_SUFFIXES = (".poly", ".tet")
+_MESH_SUFFIXES = (".poly", ".tet", ".hfss")
+#: ``.hfss`` projects are directories whose ``<name>.hfss`` file (plus the
+#: ``current.pnt/.fac/.hyd`` mesh beside it) is read by :mod:`fes.mesh.io_hfss`.
 
 
 def model_path(name: str, data: Path | str | None = None) -> Path:

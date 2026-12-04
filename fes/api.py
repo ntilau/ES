@@ -108,14 +108,19 @@ class RunPlan:
 def load_model(name: str, data: Optional[str | Path] = None) -> ModelInfo:
     """Resolve and read a model's metadata.
 
-    ``.poly`` models are read via :func:`fes.mesh.poly_header.read_poly_metadata`;
-    ``.tet`` (CST) models via :func:`fes.mesh.io_cst.read_cst_metadata`.
+    ``.poly`` models are read via :func:`fes.mesh.poly_header.read_poly_metadata`,
+    ``.tet`` (CST) models via :func:`fes.mesh.io_cst.read_cst_metadata`, and
+    ``.hfss`` (HFSS) projects via :func:`fes.mesh.io_hfss.read_hfss_metadata`.
     """
     path = model_path(name, data)
     if path.suffix == ".tet":
         from .mesh.io_cst import read_cst_metadata
 
         return read_cst_metadata(path, name=name)
+    if path.suffix == ".hfss":
+        from .mesh.io_hfss import read_hfss_metadata
+
+        return read_hfss_metadata(path, name=name)
     return read_poly_metadata(path)
 
 
@@ -301,6 +306,21 @@ def mesh(
             return {
                 "model": plan.model.name,
                 "tet": str(plan.model.path),
+                "dimension": 3,
+                "switches": None,
+                "n_nodes": mesh.n_nodes,
+                "n_faces": mesh.n_faces,
+                "n_edges": mesh.n_edges,
+                "n_tetras": mesh.n_tetras,
+                "cache": None,
+            }
+        if Path(plan.model.path).suffix == ".hfss":
+            from .mesh.io_hfss import mesh3d_from_hfss
+
+            mesh = mesh3d_from_hfss(plan.model.path, name=plan.model.name)
+            return {
+                "model": plan.model.name,
+                "hfss": str(plan.model.path),
                 "dimension": 3,
                 "switches": None,
                 "n_nodes": mesh.n_nodes,
