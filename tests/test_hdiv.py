@@ -101,10 +101,12 @@ def _tet_pair(nodes: np.ndarray | None = None) -> Mesh3D:
 def test_hdiv_dof_counts() -> None:
     assert hdiv_dof_count_2d(1) == 3
     assert hdiv_dof_count_3d(1) == 4
+    assert hdiv_dof_count_2d(2) == 8
+    assert hdiv_dof_count_3d(2) == 15
     with pytest.raises(ValueError):
-        hdiv_dof_count_2d(2)
+        hdiv_dof_count_2d(3)
     with pytest.raises(ValueError):
-        hdiv_dof_count_3d(2)
+        hdiv_dof_count_3d(3)
 
 
 def test_rt0_flux_identity_2d() -> None:

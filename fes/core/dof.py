@@ -36,15 +36,23 @@ block starts with the lowest-order edge functions and adds the next layer on top
 ``mesh.tet_edges`` for that tetrahedron (3D), so the numbers depend on the
 global edge numbering the mesher produced.
 
-The H(div) RT0 space uses a separate numbering: one DOF per edge (2D) or per
-face (3D), with the orientation signs returned by :func:`hdiv_dof_map`.
+The H(div) spaces use a separate numbering.  RT0 has one DOF per edge (2D) or
+per face (3D), with the orientation signs returned by :func:`hdiv_dof_map` in
+``HDivDOF.signs``.  RT1 has two DOFs per edge (2D) or three per face (3D),
+followed by the element-interior moments, and its global orientation is the
+generally full local-to-global matrix in ``HDivDOF.transform`` (local
+coefficients ``d = transform @ c``); callers use it to assemble ``Bᵀ K B`` for
+element matrices and ``(D B)ᵀ`` for the divergence coupling.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Optional
 
 import numpy as np
+
+from .quadrature import quadrature_2d, quadrature_3d
+from .shape_hdiv import shape_hdiv_2d, shape_hdiv_3d
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..mesh.mesh2d import Mesh2D
@@ -93,18 +101,26 @@ class FaceDOF(NamedTuple):
 
 
 class HDivDOF(NamedTuple):
-    """The global H(div) DOF numbers of one element and their orientation signs.
+    """The global H(div) DOF numbers of one element.
 
-    ``ids``   shape ``(3,)`` on a triangle or ``(4,)`` on a tetrahedron: the
-              global edge (2D) or face (3D) id associated with each local
-              RT0 basis column.
-    ``signs`` shape ``(3,)``/``(4,)``, each ``+1`` or ``-1``: multiply local
-              basis column ``i`` by ``signs[i]`` so that its flux through the
-              global entity is ``+1`` along the mesh-wide normal direction.
+    ``ids``       shape ``(3,)`` (2D RT0), ``(4,)`` (3D RT0), ``(8,)``
+                  (2D RT1) or ``(15,)`` (3D RT1): the global DOF associated
+                  with each local basis column.
+    ``signs``     shape ``(3,)``/``(4,)`` for RT0, each ``+1`` or ``-1``:
+                  multiply local basis column ``i`` by ``signs[i]`` so that
+                  its flux through the global entity is ``+1`` along the
+                  mesh-wide normal direction.  ``None`` for RT1.
+    ``transform`` shape ``(ndof, ndof)`` for RT1, ``None`` for RT0: the local
+                  coefficients ``d`` and the global DOF values ``c`` satisfy
+                  ``d = transform @ c``.  It is the inverse of the matrix of
+                  global functionals evaluated on the local basis columns and
+                  therefore carries the edge/face orientation (including the
+                  RT1 face-moment permutations) and the interior Piola scaling.
     """
 
     ids: np.ndarray
-    signs: np.ndarray
+    signs: Optional[np.ndarray]
+    transform: Optional[np.ndarray] = None
 
 
 def _face_edges(mesh: "Mesh2D | Mesh3D", face_id: int) -> np.ndarray:
@@ -432,40 +448,68 @@ _HDIV_FACE_REF_SIGN = np.array([1.0, -1.0, 1.0, -1.0])
 def hdiv_dof_count(mesh: "Mesh2D | Mesh3D", order: int = 1) -> int:
     """Return the number of global H(div) DOFs on a 2D or 3D mesh.
 
-    RT0 has one DOF per edge on a 2D mesh and one per face on a 3D mesh.
+    RT0 has one DOF per edge (2D) or face (3D).  RT1 has two (2D) or three
+    (3D) moments per edge/face plus two (2D) or three (3D) interior moments
+    per element:
+
+    ==========  =========================  =============================
+    order       2D                         3D
+    ==========  =========================  =============================
+    1           ``n_edges``                ``n_faces``
+    2           ``2 n_edges + 2 n_faces``  ``3 n_faces + 3 n_tetras``
+    ==========  =========================  =============================
     """
-    if int(order) != 1:
-        raise ValueError(
-            "only the lowest-order Raviart-Thomas space (RT0) is implemented; "
-            f"got order {order}"
-        )
-    return mesh.n_faces if _is_3d(mesh) else mesh.n_edges
+    order = int(order)
+    if order == 1:
+        return mesh.n_faces if _is_3d(mesh) else mesh.n_edges
+    if order == 2:
+        if _is_3d(mesh):
+            return 3 * int(mesh.n_faces) + 3 * int(mesh.n_tetras)
+        return 2 * int(mesh.n_edges) + 2 * int(mesh.n_faces)
+    raise ValueError(
+        "only RT0 (order 1) and RT1 (order 2) are implemented; "
+        f"got order {order}"
+    )
 
 
 def hdiv_dof_map(
     mesh: "Mesh2D | Mesh3D", order: int, element_id: int
 ) -> HDivDOF:
-    """Return the global H(div) DOF ids and orientation signs of one element.
+    """Return the global H(div) DOF numbers of one element.
 
     *element_id* is a triangle id on a 2D mesh and a tetrahedron id on a 3D
     one.  The local columns follow :func:`fes.core.shape_hdiv.shape_hdiv_2d` /
-    :func:`~fes.core.shape_hdiv.shape_hdiv_3d`: column ``i`` is the entity
-    opposite local vertex ``i``.
+    :func:`~fes.core.shape_hdiv.shape_hdiv_3d`.
 
-    A shared edge/face receives a single global id.  Its normal direction is
-    fixed by the sorted global edge/face row (2D: ``rot(p_b - p_a)`` with
-    ``a < b``; 3D: ``(q1-q0) x (q2-q0)`` for the sorted face vertices).  The
-    returned ``signs`` make each local basis column have unit flux along that
-    global normal, so adjacent elements agree on the shared DOF.
+    RT0 (order 1) has one DOF per edge/face.  A shared edge/face receives a
+    single global id.  Its normal direction is fixed by the sorted global
+    edge/face row (2D: ``rot(p_b - p_a)`` with ``a < b``; 3D:
+    ``(q1-q0) x (q2-q0)`` for the sorted face vertices).  The returned
+    ``signs`` make each local basis column have unit flux along that global
+    normal, so adjacent elements agree on the shared DOF.
+
+    RT1 (order 2) numbers the two (2D) or three (3D) moments of edge/face
+    ``e`` as ``2*e + m`` / ``3*e + m`` and appends the ``dim`` interior
+    moments per element after ``2*n_edges`` / ``3*n_faces``.  Its global
+    linear moments are the mean-zero edge polynomial ``2 s / L - 1`` (``s``
+    from the first sorted endpoint) and, in 3D, the barycentric coordinates
+    of the second and third sorted face vertices.  The ``transform`` field
+    returns the local-to-global coefficient map; ``signs`` is ``None``
+    because the face-moment map is not diagonal.
     """
-    if int(order) != 1:
-        raise ValueError(
-            "only the lowest-order Raviart-Thomas space (RT0) is implemented; "
-            f"got order {order}"
-        )
-    if _is_3d(mesh):
-        return _hdiv_dof_map_tet(mesh, element_id)
-    return _hdiv_dof_map_tri(mesh, element_id)
+    order = int(order)
+    if order == 1:
+        if _is_3d(mesh):
+            return _hdiv_dof_map_tet(mesh, element_id)
+        return _hdiv_dof_map_tri(mesh, element_id)
+    if order == 2:
+        if _is_3d(mesh):
+            return _hdiv_dof_map_tet_rt1(mesh, element_id)
+        return _hdiv_dof_map_tri_rt1(mesh, element_id)
+    raise ValueError(
+        "only RT0 (order 1) and RT1 (order 2) are implemented; "
+        f"got order {order}"
+    )
 
 
 def _normal_dot_sign(a: np.ndarray, b: np.ndarray) -> float:
@@ -520,3 +564,134 @@ def _hdiv_dof_map_tet(mesh: "Mesh3D", tet_id: int) -> HDivDOF:
             local_cross, global_cross
         )
     return HDivDOF(ids=faces.copy(), signs=signs)
+
+
+# ── RT1 DOF maps ────────────────────────────────────────────────────────────
+#
+# The RT1 global DOFs are integral moments.  Their local-to-global map is the
+# inverse of the matrix of those functionals evaluated on the fixed local
+# basis columns of :func:`fes.core.shape_hdiv.shape_hdiv_2d` (order 2).  The
+# matrix is built by quadrature on the physical entity, which automatically
+# accounts for normal orientation, the reversal of the edge parameter and the
+# permutation of the barycentric face basis used by adjacent elements.
+
+_REF_VERTICES_2D = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
+_REF_VERTICES_3D = np.array(
+    [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+)
+#: Two-point Gauss rule on ``[0, 1]``.
+_EDGE_POINTS = 0.5 + 0.5 * np.array([-1.0, 1.0]) / np.sqrt(3.0)
+_EDGE_WEIGHTS = np.array([0.5, 0.5])
+
+
+def _as_nodes_2d(mesh) -> np.ndarray:
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    return nodes[:, :2] if nodes.shape[1] > 2 else nodes
+
+
+def _hdiv_dof_map_tri_rt1(mesh: "Mesh2D", tri_id: int) -> HDivDOF:
+    if getattr(mesh, "face_edges", None) is None:
+        raise ValueError(
+            "mesh.face_edges is empty; run build_2d_edge_connectivity() first"
+        )
+    nodes = _as_nodes_2d(mesh)
+    tri = np.asarray(mesh.faces[tri_id], dtype=np.int64)
+    edges = np.asarray(mesh.face_edges[tri_id], dtype=np.int64)
+    if edges.shape != (3,):
+        raise ValueError("a triangle needs exactly three local edges")
+    geo = nodes[tri]
+
+    ids = np.empty(8, dtype=np.int64)
+    for i, edge_id in enumerate(edges):
+        ids[2 * i] = 2 * int(edge_id)
+        ids[2 * i + 1] = 2 * int(edge_id) + 1
+    base = 2 * int(mesh.n_edges) + 2 * int(tri_id)
+    ids[6] = base
+    ids[7] = base + 1
+
+    matrix = np.zeros((8, 8))
+    params = _EDGE_POINTS[:, None]
+    for i, (j, k) in enumerate(_LOCAL_EDGES_2D):
+        pj, pk = geo[j], geo[k]
+        a, b = np.sort(np.asarray(mesh.edges[int(edges[i])], dtype=np.int64))
+        pa, pb = nodes[int(a)], nodes[int(b)]
+        tangent = pb - pa
+        squared = float(tangent @ tangent)
+        normal = np.array([tangent[1], -tangent[0]]) / np.sqrt(squared)
+
+        local = (1.0 - params) * _REF_VERTICES_2D[j] + params * _REF_VERTICES_2D[k]
+        at = (1.0 - params) * pj + params * pk
+        values = shape_hdiv_2d(2, local, geo).N
+        flux = values @ normal
+        # Mean-zero global linear moment: q = 2 s / L - 1 from a to b.
+        fraction = ((at - pa) @ tangent) / squared
+        q = 2.0 * fraction - 1.0
+        length = float(np.linalg.norm(pk - pj))
+        matrix[2 * i] = length * (_EDGE_WEIGHTS @ flux)
+        matrix[2 * i + 1] = length * (
+            _EDGE_WEIGHTS @ (q[:, None] * flux)
+        )
+
+    points, weights = quadrature_2d(4)
+    values = shape_hdiv_2d(2, points, geo).N
+    edge_a, edge_b = geo[1] - geo[0], geo[2] - geo[0]
+    det = abs(edge_a[0] * edge_b[1] - edge_a[1] * edge_b[0])
+    matrix[6] = det * np.einsum("q,qi->i", weights, values[:, :, 0])
+    matrix[7] = det * np.einsum("q,qi->i", weights, values[:, :, 1])
+    return HDivDOF(ids=ids, signs=None, transform=np.linalg.inv(matrix))
+
+
+def _hdiv_dof_map_tet_rt1(mesh: "Mesh3D", tet_id: int) -> HDivDOF:
+    if getattr(mesh, "tet_faces", None) is None:
+        raise ValueError(
+            "mesh.tet_faces is empty; run build_tet_connectivity() first"
+        )
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    tet = np.asarray(mesh.tetras[tet_id], dtype=np.int64)
+    faces = np.asarray(mesh.tet_faces[tet_id], dtype=np.int64)
+    if faces.shape != (4,):
+        raise ValueError("a tetrahedron needs exactly four local faces")
+    geo = nodes[tet]
+
+    ids = np.empty(15, dtype=np.int64)
+    for i, face_id in enumerate(faces):
+        ids[3 * i : 3 * i + 3] = 3 * int(face_id) + np.arange(3)
+    base = 3 * int(mesh.n_faces) + 3 * int(tet_id)
+    ids[12:15] = base + np.arange(3)
+
+    points, weights = quadrature_2d(4)
+    local = np.column_stack([1.0 - points.sum(axis=1), points])
+    matrix = np.zeros((15, 15))
+    for i, (j, k, ell) in enumerate(_LOCAL_FACES_3D):
+        face_id = int(faces[i])
+        global_vertices = np.sort(
+            np.asarray(mesh.faces[face_id], dtype=np.int64)
+        )
+        g0, g1, g2 = (int(v) for v in global_vertices)
+        p0, p1, p2 = nodes[g0], nodes[g1], nodes[g2]
+        cross = np.cross(p1 - p0, p2 - p0)
+        normal = cross / np.linalg.norm(cross)
+
+        values = shape_hdiv_3d(2, local @ _REF_VERTICES_3D[[j, k, ell]], geo).N
+        flux = values @ normal
+        area = float(np.linalg.norm(np.cross(geo[k] - geo[j], geo[ell] - geo[j])))
+        matrix[3 * i] = area * (weights @ flux)
+        # Global P1 face basis: barycentric coordinates of the second and
+        # third sorted global face vertices.
+        for moment, vertex in enumerate((g1, g2), start=1):
+            position = int(np.flatnonzero(tet[[j, k, ell]] == vertex)[0])
+            matrix[3 * i + moment] = area * (
+                weights @ (local[:, position, None] * flux)
+            )
+
+    points, weights = quadrature_3d(4)
+    values = shape_hdiv_3d(2, points, geo).N
+    edge_a = geo[1] - geo[0]
+    edge_b = geo[2] - geo[0]
+    edge_c = geo[3] - geo[0]
+    det = abs(float(np.dot(edge_a, np.cross(edge_b, edge_c))))
+    for axis in range(3):
+        matrix[12 + axis] = det * np.einsum(
+            "q,qi->i", weights, values[:, :, axis]
+        )
+    return HDivDOF(ids=ids, signs=None, transform=np.linalg.inv(matrix))

@@ -25,12 +25,18 @@ from .em_e_qs import QSSystem, assemble_em_e_qs, assemble_em_e_qs_3d
 from .em_e_tl_eig import TLEigSystem, assemble_em_e_tl_eig
 from .em_ez_fd import TMzSystem, WavePort, assemble_em_ez_fd
 from .errors import NullRightHandSideError
+from .hdiv import (
+    MixedPoissonSystem,
+    assemble_mixed_poisson,
+    hdiv_boundary_dofs,
+)
 
 __all__ = [
     "AVSystem",
     "FDPort",
     "FDSystem",
     "FDEigSystem",
+    "MixedPoissonSystem",
     "NullRightHandSideError",
     "compute_waveguide_modes",
     "QSSystem",
@@ -45,4 +51,6 @@ __all__ = [
     "assemble_em_e_qs",
     "assemble_em_e_tl_eig",
     "assemble_em_ez_fd",
+    "assemble_mixed_poisson",
+    "hdiv_boundary_dofs",
 ]

@@ -3,7 +3,7 @@
 ## Status summary
 
 **Branch:** `main`
-**Test suite:** 570 passed, 0 failed
+**Test suite:** 598 passed, 0 failed
 **Ruff:** clean on all files
 
 ## Completed phases
@@ -25,43 +25,63 @@ registered in `fes/drivers.py`.
 
 ## Backlog — planned features
 
-### 1. H(div)-conforming function space (RT0 done)
+### 1. H(div)-conforming function space (RT0 and RT1 done)
 
 **Goal:** add Raviart–Thomas H(div) elements alongside the existing H(curl) (Nedelec) and
 H(grad) (Lagrange) kernels, so flux-conservative and mixed formulations can be assembled.
 
-**Status:** the lowest-order space (RT0) is implemented and covered by 18 tests in
-`tests/test_hdiv.py`. `fes/core/shape_hdiv.py` evaluates the reference basis and its
-affine Piola push-forward on triangles and tetrahedra; `fes/core/dof.py` adds
-`hdiv_dof_count` and `hdiv_dof_map`, which returns `HDivDOF(ids, signs)` with the
-per-entity orientation that gives adjacent elements one shared normal-flux DOF; and
-`fes/core/element_matrix.py` adds `mass_hdiv` (`∫ N_i·N_j`) and `div_hdiv`
-(`∫ (∇·N_i) q_j`). Remaining: RT1, the mixed assembler, and driver registration.
+**Status:** both RT0 and RT1 are implemented. `fes/core/shape_hdiv.py` evaluates the
+reference bases and their affine Piola push-forward on triangles and tetrahedra:
+RT0 has 3 (triangle) / 4 (tetrahedron) entity-normal DOFs, and RT1 has 8 / 15 DOFs —
+two moments per edge or three per face plus interior vector moments. The RT1 reference
+basis is the dual basis of the integral moments, obtained by inverting the reference
+moment matrix; `fes/core/dof.py` adds `hdiv_dof_count` and `hdiv_dof_map`, which return
+`HDivDOF(ids, signs, transform)`.
+For RT0 the transform is exactly the per-entity orientation sign that gives adjacent
+elements one shared normal-flux DOF. For RT1 the orientation is a generally full local
+matrix (global moments expressed on the local basis); the caller applies `transform`
+before assembling, `Bᵀ K_loc B` for the element matrix and `(D_loc B)ᵀ` for the
+divergence coupling. `fes/core/element_matrix.py` adds `mass_hdiv` (`∫ N_i·N_j`) and
+`div_hdiv_p0` (`∫ div N_i dx`, one row per element — the stable companion), both
+order-generic over `order=1,2`; the P1 coupling in `div_hdiv` remains documented as not
+LBB-stable. The mixed H(div)×H(grad) system is assembled by
+`fes/core/assemblers/hdiv.py` (`assemble_mixed_poisson`, `MixedPoissonSystem`,
+`hdiv_boundary_dofs`), validated on constant and linear manufactured fluxes.
+RT0×P0 is the lowest-order stable mixed pair. Remaining: CLI driver registration
+(deferred: there is no `.poly` formulation/CLI data model for the mixed Poisson
+problem yet) and an RT1×P1 mixed-Poisson variant.
 
 **Implementation steps:**
 
-- **Shape functions** — add RT basis evaluation to the reference kernels:
-  - 3D tets: RT0 (4 face-normal DOFs) and RT1 in a new `fes/core/shape_hdiv.py`
-    (mirroring the layout of `shape3d.py`); 2D triangles: RT0 (3 edge-normal DOFs)
-    alongside `shape.py`. Include the Jacobian/Piola push-forward from the reference
-    element.
-  - Reuse `quadrature.py` and `quadrature_tables3d.py` unchanged for the integration
-    points.
-- **DoF numbering** — extend `fes/core/dof.py` with `hdiv_dof_count(mesh, order)` and
-  face/edge-based DOF maps. Track per-face orientation signs so a shared face gets one
-  global DOF with a consistent normal direction (analogous to the existing edge-orientation
-  logic for H(curl)).
-- **Element matrices** — extend `fes/core/element_matrix.py` with `mass_hdiv`
-  (∫ N_i·N_j), `div_hdiv` (∫ (∇·N_i) q_j) for mixed H(div)×H(grad), and the H(div)×H(div)
-  mass used by the mixed mass term.
-- **Assembler + registration** — add `fes/core/assemblers/em_h_fd.py` (or a generic
-  `hdiv.py` first) demonstrating a mixed H(div)×H(grad) system; register a phase in
-  `fes/api.py` `FORMULATION_PHASE` and a driver in `fes/drivers.py` once the kernel is
-  validated. Until then expose the kernels as utilities.
-- **Tests** — (a) single-tet unit tests: the RT basis divergence is constant, the mass
-  matrix is symmetric positive-definite, and the basis is consistent; (b) a 2D patch test
-  on a small triangle mesh; (c) a small mixed problem checked against an analytic
-  solution.
+- **Shape functions** — done in `fes/core/shape_hdiv.py` (mirroring `shape3d.py`):
+  - 3D tets: RT0 (4 face-normal DOFs) and RT1 (15 DOFs: 3 moments per face plus 3
+    interior moments); 2D triangles: RT0 (3 edge-normal DOFs) and RT1 (8 DOFs: 2
+    moments per edge plus 2 interior moments). Includes the affine Piola push-forward
+    (signed determinant) from the reference element.
+  - RT1 reference bases are the dual bases of the integral moments, computed once by
+    inverting the reference moment matrix; `quadrature.py` supplies the integration
+    points (orders 3–5 are exact through degree 6, sufficient for the RT1 mass matrix).
+- **DoF numbering** — `fes/core/dof.py` provides `hdiv_dof_count(mesh, order)` (RT0:
+  one DOF per edge/face; RT1: `2*edges + 2*triangles` in 2D, `3*faces + 3*tets` in 3D)
+  and `hdiv_dof_map`. `HDivDOF` carries `ids`, `signs` (RT0) and `transform` (RT1,
+  local coefficients `d = transform @ c`); operations on the local basis are expressed
+  in the global orientation as `Bᵀ K_loc B` and `(D_loc B)ᵀ`.
+- **Element matrices** — `mass_hdiv` (∫ N_i·N_j) and `div_hdiv_p0` (∫ div N_i dx,
+  one row per element, the stable companion to mass) are order-generic in
+  `fes/core/element_matrix.py`. `div_hdiv` (RT×P1) remains for stabilized schemes
+  but is documented as not LBB-stable.
+- **Assembler** — `fes/core/assemblers/hdiv.py` provides the mixed RT0×P0 Poisson
+  system (`assemble_mixed_poisson`, `MixedPoissonSystem`, `hdiv_boundary_dofs`):
+  prescribe normal flux on boundary entities, solve the symmetric saddle-point
+  system with the constant pressure mode pinned. Registered as a general utility,
+  not yet wired into the `.poly` CLI (no formulation/CLI data model for mixed
+  Poisson exists yet). An RT1×P1 variant is not yet implemented.
+- **Tests** — (a) `tests/test_hdiv.py`: 18 tests — RT0 flux identities, SPD mass,
+  patch tests, signs; (b) `tests/test_hdiv_mixed.py`: 12 tests reproducing constant
+  and linear manufactured fluxes exactly (2D and 3D); (c) `tests/test_hdiv_rt1.py`:
+  16 tests — DOF counts, reference moment identities, SPD mass and divergence
+  integrals on skewed/inverted elements, shared-moment continuity, and exact linear
+  field reconstruction on 2D/3D meshes.
 
 **Effort:** hard — new function space, orientation bookkeeping, and a driver.
 
@@ -141,6 +161,9 @@ Source: `/home/nxf84797/Downloads/Code/pCELL/`
 
 ## Next steps
 
-The RT0 kernels for item (1) are in place. Next: add the mixed H(div)×H(grad) assembler
-and driver registration, then RT1 (face-interior moments). After that, work item (2), the
-multigrid preconditioner, followed by the lower-priority table above.
+The RT0 and RT1 kernels and the mixed H(div)×H(grad) assembler are in place
+(`fes/core/shape_hdiv.py`, `fes/core/dof.py`, `fes/core/assemblers/hdiv.py`;
+`tests/test_hdiv.py`, `tests/test_hdiv_mixed.py`, `tests/test_hdiv_rt1.py`).
+Next: driver registration once a CLI data model for mixed Poisson is decided
+(then an optional RT1×P1 mixed variant), followed by item (2), the multigrid
+preconditioner, and then the lower-priority table above.
