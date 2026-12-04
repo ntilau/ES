@@ -47,7 +47,6 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
-import scipy.linalg
 import scipy.sparse as sp
 import scipy.sparse.linalg
 
@@ -93,6 +92,11 @@ class AVPort:
     ``mode_vec`` is ``(n_port_vector_dofs, num_modes)`` and
     ``mode_vecdof`` holds the global A-block DOF numbers of the free port
     vector DoFs, both in the reference's order.
+
+    ``mode_vec_s`` is ``(n_port_scalar_dofs, num_modes)`` and
+    ``mode_vecdof_s`` holds the global V-block DOF numbers of the free port
+    scalar DoFs (combined-space indices 0..dofnum_s-1, no offset).
+    ``edges_s`` holds all scalar port DoF numbers (for doftoLeave clearing).
     """
 
     name: str
@@ -106,6 +110,9 @@ class AVPort:
     free: np.ndarray
     shift: float
     impedance: float = 0.0
+    mode_vec_s: np.ndarray = field(default_factory=lambda: np.zeros((0, 0), complex))
+    mode_vecdof_s: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    edges_s: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
 
     @property
     def n_modes(self) -> int:
@@ -425,8 +432,11 @@ def _assemble_bulk(
         n_scalar_tet = s_dofs.size
         n_vector_tet = v_dofs.size
 
-        # Diagonal scaling D (n_vector_tet): -1 for marked PEC edges, k0 else.
-        D = np.full(n_vector_tet, k0, dtype=float)
+        # Diagonal scaling D (n_vector_tet): -1 for marked PEC edges, 1 else.
+        # The projector P = [G, D] maps [V, A] DoFs to edge DoFs for the mass
+        # matrix term P^T*T*P.  With D=1 on free A DoFs, the A-A block of
+        # -kk*P^T*T*P is -k0^2*T (matching em_e_fd's -kk*T), not -k0^4*T.
+        D = np.ones(n_vector_tet, dtype=float)
         for edge_idx in range(n_vector_tet):
             if int(v_dofs[edge_idx]) in marked_set:
                 D[edge_idx] = -1.0
@@ -502,21 +512,92 @@ def _add_radiation(
 # ── port eigenproblem ───────────────────────────────────────────────────────
 
 
-def _port_eigenpairs(tmpA: np.ndarray, tmpB: np.ndarray, numt: int,
-                     shift: float, nmodes: int) -> tuple:
-    """Resolve ``num_modes`` modes of the generalized pencil ``tmpA x = l tmpB x``.
+def _port_eigenpairs_arpack(tmpA: np.ndarray, tmpB: np.ndarray, shift: float,
+                            nmodes: int, eig_tol: float = 0.0):
+    """Shift-invert ARPACK for the full port pencil ``tmpA x = l tmpB x``.
 
-    Same approach as em_e_fd: LAPACK's ``ggev`` resolves the full pencil,
-    modes whose H(curl) block is empty are skipped.
+    Factorises ``tmpA/shift - tmpB`` once with SuperLU and asks ARPACK for the
+    Ritz values of ``op = (tmpA/shift - tmpB)^{-1} (tmpB/shift)`` with largest
+    magnitude, i.e. the pencil eigenvalues nearest *shift* -- the lowest-cutoff
+    waveguide modes, since ``shift = -k0^2 * maxepsr * maxmur`` sits at the
+    bottom of the spectrum.  Each Ritz value ``theta`` is converted to
+    ``l = shift + 1/theta``.
+
+    Returns ``(lam, vectors)`` or ``None`` when ARPACK does not converge.
     """
-    values, vectors = scipy.linalg.eig(tmpA, tmpB)
-    distance = np.abs(values - shift)
-    content = np.linalg.norm(vectors[:numt, :], axis=0)
-    total = np.linalg.norm(vectors, axis=0)
-    has_vector_part = content > 1e-8 * np.maximum(total, np.finfo(float).tiny)
-    ranked = np.where(has_vector_part, distance, np.inf)
-    selected = np.argsort(ranked, kind="stable")[:nmodes]
-    return values[selected], vectors[:, selected]
+    n = tmpA.shape[0]
+    if n < 2:
+        return None
+    A_c = tmpA.tocsc() if sp.issparse(tmpA) else sp.csc_matrix(tmpA)
+    B_c = tmpB.tocsc() if sp.issparse(tmpB) else sp.csc_matrix(tmpB)
+    A_s = (A_c / shift - B_c).tocsc()
+    try:
+        lu = scipy.sparse.linalg.splu(A_s)
+    except RuntimeError:
+        return None
+
+    def matvec(x: np.ndarray) -> np.ndarray:
+        x = np.asarray(x, dtype=complex).reshape(n)
+        y = np.asarray(B_c @ x, dtype=complex).reshape(n) / shift
+        return lu.solve(y)
+
+    operator = scipy.sparse.linalg.LinearOperator((n, n), matvec=matvec,
+                                                  dtype=complex)
+    rng = np.random.default_rng(0)
+    v0 = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+    v0 = v0 / np.linalg.norm(v0)
+    k = min(max(nmodes * 6, 16), n - 1)
+    if k < 1:
+        return None
+    ncv = min(2 * k + 1, n - 1)
+    if ncv <= k:
+        return None
+    try:
+        theta, vectors = scipy.sparse.linalg.eigs(
+            operator, k=k, which="LM", ncv=ncv, tol=eig_tol, v0=v0,
+            return_eigenvectors=True,
+        )
+    except scipy.sparse.linalg.ArpackNoConvergence:
+        return None
+    if vectors is None:
+        return None
+    theta = np.asarray(theta, dtype=complex)
+    lam = shift + 1.0 / theta
+    vectors = np.asarray(vectors, dtype=complex)
+    return lam, vectors
+
+
+def _port_eigenpairs(tmpA: np.ndarray, tmpB: np.ndarray, numt: int,
+                     shift: float, nmodes: int, *,
+                     eig_tol: float = 0.0) -> tuple:
+    """Resolve modes of the generalized pencil ``tmpA x = l tmpB x``.
+
+    Solved with shift-invert ARPACK on the SuperLU-factorised operator
+    ``tmpA/shift - tmpB``.  Modes whose H(curl) block is empty are skipped.
+    There is no dense fallback: if ARPACK does not converge or yields too few
+    modes with a vector part, a ``RuntimeError`` is raised.
+    """
+    result = _port_eigenpairs_arpack(tmpA, tmpB, shift, nmodes, eig_tol)
+    if result is None:
+        raise RuntimeError(
+            "ARPACK shift-invert did not converge for the port pencil; "
+            "try a different shift"
+        )
+    cand_lam, cand_vec = result
+    content = np.linalg.norm(cand_vec[:numt, :], axis=0)
+    total = np.linalg.norm(cand_vec, axis=0)
+    has_vector_part = content > 1e-8 * np.maximum(
+        total, np.finfo(float).tiny)
+    cand_lam = cand_lam[has_vector_part]
+    cand_vec = cand_vec[:, has_vector_part]
+    if cand_lam.size < nmodes:
+        raise RuntimeError(
+            f"ARPACK returned only {cand_lam.size} modes with a vector part, "
+            f"fewer than the requested {nmodes}; try a different shift"
+        )
+    distance = np.abs(cand_lam - shift)
+    selected = np.argsort(distance, kind="stable")[:nmodes]
+    return cand_lam[selected], cand_vec[:, selected]
 
 
 def _port_modes_av(
@@ -531,6 +612,10 @@ def _port_modes_av(
     dofnum_s: int,
     dofnum_v: int,
     dofnum: int,
+    *,
+    n_modes: Optional[int] = None,
+    shift: Optional[float] = None,
+    eig_tol: float = 0.0,
 ) -> AVPort:
     """``compute_wave_port_modes`` for a single boundary.
 
@@ -613,10 +698,17 @@ def _port_modes_av(
     if numtot < 5:
         raise ValueError("Not enough dofs on wave_ports")
 
-    shift = -kk * maxepsr * maxmur
-    nmodes = max(int(bc.num_modes), 1)
+    if shift is None:
+        shift = -kk * maxepsr * maxmur
+    if n_modes is not None:
+        nmodes = min(max(int(n_modes), 1), numtot)
+    else:
+        nmodes = max(int(bc.num_modes), 1)
 
-    values, vectors = _port_eigenpairs(tmpA, tmpB, numt, shift, nmodes)
+    values, vectors = _port_eigenpairs(
+        tmpA, tmpB, numt, shift, nmodes,
+        eig_tol=eig_tol,
+    )
 
     beta = np.sqrt(np.asarray(values, dtype=complex))
     real = np.abs(beta.real)
@@ -625,7 +717,10 @@ def _port_modes_av(
     imag[imag < _GAMMA_TOL] = 0.0
     beta = real + 1j * imag
 
-    order_idx = np.argsort(-np.abs(beta), kind="stable")
+    # Order TE10-first: ascending cutoff wavenumber kc = sqrt(kk + lambda),
+    # matching em_e_fd's postprocess_modes ordering.
+    kc2 = kk + np.asarray(values, dtype=complex)
+    order_idx = np.argsort(np.real(kc2), kind="stable")
     beta = beta[order_idx]
     vectors = np.asarray(vectors, dtype=complex)[:, order_idx]
 
@@ -633,6 +728,7 @@ def _port_modes_av(
     sqrt_gram = np.sqrt(gram)
     scale = np.linalg.inv(sqrt_gram)
     mode_vec = vectors[:numt, :] @ scale
+    mode_vec_s = vectors[numt:, :] @ scale if numz > 0 else np.zeros((0, nmodes), complex)
 
     coeff = np.zeros((beta.size, beta.size), dtype=complex)
     np.fill_diagonal(coeff, np.sqrt(complex(0.0, k0 * Z0) / beta))
@@ -646,6 +742,8 @@ def _port_modes_av(
             mode_vecf[:, m] *= -1.0
 
     mode_vecdof = tmp_edges[tmpDirdofv]
+    edges_s = tmp_nodes
+    mode_vecdof_s = tmp_nodes[tmpDirdofs] if numz > 0 else np.zeros(0, dtype=np.int64)
     impedance = 0.0
     if bc.type == "LumpedPort":
         impedance = float(getattr(bc, "impedance", 50.0))
@@ -662,6 +760,9 @@ def _port_modes_av(
         free=tmpDirdofv,
         shift=shift,
         impedance=impedance,
+        mode_vec_s=mode_vec_s,
+        mode_vecdof_s=mode_vecdof_s,
+        edges_s=edges_s,
     )
 
 
@@ -677,6 +778,9 @@ def assemble_em_av_fd(
     solve: bool = True,
     e_inc: Optional[Sequence[float]] = None,
     k_inc: Optional[Sequence[float]] = None,
+    eig_tol: float = 0.0,
+    shift: Optional[float] = None,
+    n_modes: Optional[int] = None,
 ) -> AVSystem:
     """Assemble and (by default) solve the 3D H(curl) x H(grad) A-V system.
 
@@ -726,14 +830,21 @@ def assemble_em_av_fd(
         port = _port_modes_av(
             mesh, bc, order, k0, kk, freq,
             dirdofs_s, dirdofs_v, dofnum_s, dofnum_v, dofnum,
+            n_modes=n_modes, shift=shift, eig_tol=eig_tol,
         )
         # Mark port A DoFs as not nonwave: they will be replaced by modal DoFs.
         port_a_dofs = dofnum_s + port.edges
         doftoLeave[port_a_dofs] = False
+        # Mark port V (scalar) DoFs as not nonwave: they will be replaced by
+        # modal DoFs too.  Scalar DoFs live in combined-space indices
+        # 0..dofnum_s-1, so no dofnum_s offset is needed.
+        doftoLeave[port.edges_s] = False
         ports.append(port)
 
     wave_ports_num = sum(port.n_modes for port in ports)
-    wave_ports_dofnum = sum(port.mode_vec.shape[0] for port in ports)
+    wave_ports_dofnum = sum(
+        port.mode_vec.shape[0] + port.mode_vec_s.shape[0] for port in ports
+    )
     nonwave_ids = np.flatnonzero(doftoLeave)
     dofreal = int(nonwave_ids.size + wave_ports_num)
 
@@ -908,7 +1019,7 @@ def _reduce_and_solve(
 
     The reduced system has size ``(wave_ports_num + n_nonwave)`` where the
     nonwave DoFs include all scalar (V) DoFs plus the non-port vector (A)
-    DoFs.  Port A DoFs are replaced by modal DoFs.
+    DoFs.  Port A and V DoFs are replaced by modal DoFs.
     """
     k0, power = result.k0, result.power
     wpn, wpdofnum = wave_ports_num, wave_ports_dofnum
@@ -921,29 +1032,45 @@ def _reduce_and_solve(
     # Marked (PEC) A DoFs: projector diagonal is -1 instead of k0.
     marked_set = set(int(v) for v in dirdofs_v)
 
-    # ── build meig: modal amplitudes -> port A DoFs ──────────────────────
+    # ── build meig: modal amplitudes -> port A and V DoFs ────────────────────
     meig = np.zeros((wpn, wpdofnum), dtype=complex)
     macoeff = np.zeros((wpn, wpn), dtype=complex)
     b_exc = np.zeros((wpn, wpn), dtype=complex)
     idx = jdx = 0
     for port in result.ports:
         impedance = port.impedance if port.is_lumped else Z0
+        nvec = int(port.mode_vec.shape[0])
+        nsc = int(port.mode_vec_s.shape[0])
         for m in range(port.n_modes):
             sqrt_beta = np.sqrt(
                 complex(0.0, k0 * impedance * power) / port.mode_beta[m]
             )
             macoeff[idx, idx] = complex(0.0, k0 * impedance * power)
             b_exc[idx, idx] = complex(0.0, 2.0 * k0 * impedance * power)
-            meig[idx, jdx:jdx + port.mode_vec.shape[0]] = (
-                sqrt_beta * port.mode_vec[:, m]
-            )
+            meig[idx, jdx:jdx + nvec] = sqrt_beta * port.mode_vec[:, m]
+            if nsc > 0:
+                meig[idx, jdx + nvec:jdx + nvec + nsc] = (
+                    sqrt_beta * port.mode_vec_s[:, m]
+                )
             idx += 1
-        jdx += port.mode_vec.shape[0]
+        jdx += nvec + nsc
 
-    # ── collect port A DoF numbers ───────────────────────────────────────
-    wp_ids = np.zeros(0, dtype=np.int64)
+    # ── collect port DoF numbers (vector + scalar) and combined-space map ──
+    # wp_ids lists every port DoF number (vector then scalar per port), in the
+    # same column order as meig.  wp_global maps each wp_ids entry to its
+    # combined-space global DoF number: dofnum_s + local_A for vector, raw
+    # local_V for scalar (scalar block occupies 0..dofnum_s-1).
+    wp_parts: list[np.ndarray] = []
+    wp_global_parts: list[np.ndarray] = []
     for port in result.ports:
-        wp_ids = np.concatenate([wp_ids, np.asarray(port.mode_vecdof, dtype=np.int64)])
+        wp_parts.append(np.asarray(port.mode_vecdof, dtype=np.int64))
+        wp_global_parts.append(dofnum_s + port.mode_vecdof)
+        wp_parts.append(np.asarray(port.mode_vecdof_s, dtype=np.int64))
+        wp_global_parts.append(port.mode_vecdof_s)
+    wp_ids = np.concatenate(wp_parts) if wp_parts else np.zeros(0, dtype=np.int64)
+    wp_global = (
+        np.concatenate(wp_global_parts) if wp_global_parts else np.zeros(0, dtype=np.int64)
+    )
 
     # ── Step 1: interior block, upper triangle (before diagonal clearing) ──
     parts = []
@@ -956,37 +1083,23 @@ def _reduce_and_solve(
                     (np.array([wpn + wi]), np.array([wpn + wj]), np.array([val]))
                 )
 
-    # ── Step 2: save and clear the diagonal of the assembled matrix ──────
-    diagonal = np.asarray(matrix.diagonal(), dtype=complex)
-    zeroed = matrix.tolil()
-    zeroed.setdiag(0.0)
-    zeroed = zeroed.tocsr()
-    zeroed.eliminate_zeros()
-
-    # ── Step 3: extract the port blocks from the zeroed matrix ───────────
+    # ── Step 2: extract the port blocks from the ORIGINAL matrix ─────────
+    # Read a_wp from the original matrix (diagonal intact) and expand to full
+    # symmetric form, exactly as em_e_fd does (C++ AssLin.cpp lines 448-452).
     wnum = int(wp_ids.size)
-    a_wp = np.zeros((wnum, wnum), dtype=complex)
-    a_wp_nn = np.zeros((wnum, nnum), dtype=complex)
-    a_nn_wp = np.zeros((nnum, wnum), dtype=complex)
-    for wi in range(wnum):
-        for wj in range(wi, wnum):
-            a_wp[wi, wj] = zeroed[dofnum_s + wp_ids[wi], dofnum_s + wp_ids[wj]]
-        for nj in range(nnum):
-            val = zeroed[dofnum_s + wp_ids[wi], nonwave_ids[nj]]
-            if val != 0:
-                a_wp_nn[wi, nj] = val
-            val = zeroed[nonwave_ids[nj], dofnum_s + wp_ids[wi]]
-            if val != 0:
-                a_nn_wp[nj, wi] = val
+    a_wp_orig = matrix[np.ix_(wp_global, wp_global)].toarray()
+    a_wp = a_wp_orig + a_wp_orig.T - np.diag(np.diag(a_wp_orig))
 
-    ad_wp = np.zeros((wnum, wnum), dtype=complex)
-    for wi in range(wnum):
-        ad_wp[wi, wi] = diagonal[dofnum_s + wp_ids[wi]]
+    # Coupling between port DoFs and nonwave DoFs: read both triangles.
+    a_wp_nn = matrix[np.ix_(wp_global, nonwave_ids)].toarray()
+    a_wp_nn += matrix[np.ix_(nonwave_ids, wp_global)].T.toarray()
 
     # ── TFE modal reduction ──────────────────────────────────────────────
-    attred = meig @ a_wp + meig @ a_wp.conj().T + meig @ ad_wp
-    top_left = attred @ meig.conj().T + macoeff
-    atired = meig @ a_wp_nn + meig @ a_nn_wp.conj().T
+    # C++ reference: Meig * A[WPids,WPids] * Meig^T with plain transpose
+    # (complex symmetric, not Hermitian).  _full_symmetric expects this.
+    attred = meig @ a_wp
+    top_left = (meig @ a_wp) @ meig.T + macoeff
+    atired = meig @ a_wp_nn
 
     # Top-left (lower triangle, j <= i) and top-right coupling blocks.
     for i in range(wpn):
@@ -1007,8 +1120,6 @@ def _reduce_and_solve(
     result.B_exc = b_exc
     result.A_wp = a_wp
     result.A_wp_nn = a_wp_nn
-    result.A_nn_wp = a_nn_wp
-    result.Ad_wp = ad_wp
     result.Attred = attred
     result.Atired = atired
     result.top_left = top_left
@@ -1040,13 +1151,6 @@ def _reduce_and_solve(
                 D_val = -1.0 if global_v in marked_set else k0
                 rhs_constH[global_v] += (-eta0_over_k0) * D_val * load_face[local_idx]
 
-        # Port A DoF global numbers (in the A block, offset by dofnum_s).
-        port_a_dofs = np.zeros(0, dtype=np.int64)
-        for port in result.ports:
-            port_a_dofs = np.concatenate(
-                [port_a_dofs, np.asarray(port.mode_vecdof, dtype=np.int64)]
-            )
-
         # Nonwave A DoFs: direct addition to reduced RHS.
         for wi in range(nnum):
             gid = int(nonwave_ids[wi])
@@ -1055,9 +1159,19 @@ def _reduce_and_solve(
                 result.B[wpn + wi, :] += rhs_constH[a_dof]
 
         # Port A DoFs: project to modal DoFs via meig.T.
-        if port_a_dofs.size > 0:
-            port_a_load = rhs_constH[port_a_dofs.astype(int)]
-            modal_load = meig.T @ port_a_load
+        # meig columns cover both vector and scalar port DoFs; ConstH loading
+        # only exists on vector DoFs, so scalar positions get zero.
+        if wp_ids.size > 0:
+            port_a_load_full = np.zeros(wpdofnum, dtype=complex)
+            pos = 0
+            for port in result.ports:
+                nvec = int(port.mode_vec.shape[0])
+                nsc = int(port.mode_vec_s.shape[0])
+                port_load = rhs_constH[port.mode_vecdof.astype(int)]
+                for _ in range(port.n_modes):
+                    port_a_load_full[pos:pos + nvec] = port_load
+                    pos += nvec + nsc
+            modal_load = meig.T @ port_a_load_full
             for i in range(wpn):
                 result.B[i, :] += modal_load[i]
 
@@ -1124,5 +1238,9 @@ def _extract_solution_full(
             solution[port.mode_vecdof, :] += (
                 weight * np.outer(port.mode_vec[:, m], reduced[mode_offset + m, :])
             )
+            if port.mode_vec_s.shape[0] > 0:
+                solution[port.mode_vecdof_s, :] += (
+                    weight * np.outer(port.mode_vec_s[:, m], reduced[mode_offset + m, :])
+                )
         mode_offset += port.n_modes
     return solution

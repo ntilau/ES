@@ -484,6 +484,9 @@ def run_em_av_fd(plan: api.RunPlan, log=None) -> SolverResult:
             e_inc=options.E if options.einc else None,
             k_inc=options.k if options.einc else None,
             solve=not options.matlab,
+            eig_tol=options.eig_tol,
+            shift=options.shift or None,
+            n_modes=options.n_modes or None,
         )
         result.systems.append(system)
         if log is not None:
@@ -570,7 +573,6 @@ def run_em_e_fd(plan: api.RunPlan, log=None) -> SolverResult:
             e_inc=options.E if options.einc else None,
             k_inc=options.k if options.einc else None,
             solve=not options.matlab,
-            solver=options.eig_solver,
             eig_tol=options.eig_tol,
             log=log,
         )
@@ -815,7 +817,6 @@ def _run_em_e_fd_eigen(
             n_modes=options.n_modes or None,
             shift=options.shift or None,
             eig_tol=options.eig_tol,
-            solver=options.eig_solver,
         )
         if log is not None:
             log.assembly_and_solve(time.perf_counter() - t_assemble)
@@ -827,7 +828,7 @@ def _run_em_e_fd_eigen(
                 cutoff = port["cutoff"][m]
                 flag = " p" if bool(port["propagating"][m]) else ""
                 result.notes.append(
-                    f"{tag}: m{m} beta={beta:.6g} alpha={abs(beta.imag):.6g} "
+                    f"{tag}: m{m} beta={beta.imag:.6g} alpha={beta.real:.6g} "
                     f"kc={kc:.6g} fc={cutoff / 1e9:.6g}GHz{flag}"
                 )
         if log is not None:

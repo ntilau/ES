@@ -282,33 +282,46 @@ def solve_reduced_pencil(
 ) -> tuple:
     """Solve ``A_tt v = lam B_schur v`` with the reference's selection rule.
 
-    ``"auto"``/``"arpack"`` try shift-invert ARPACK first and accept the result
-    only when it yields at least *nmodes* physical modes (``Re(kk + lam) > 0``);
-    otherwise (and for ``"dense"``) the dense generalized solve is used.
+    ``"auto"``/``"arpack"`` use shift-invert ARPACK; the result is accepted only
+    when it yields at least *nmodes* physical modes (``Re(kk + lam) > 0``).
+    ``"dense"`` uses the full dense generalized eigensolve.  There is no dense
+    fallback: if ARPACK does not converge or yields too few physical modes, an
+    error is raised.
 
     Returns ``(lam, vectors, label)`` where *label* is ``"arpack"`` or
     ``"dense"``.
     """
-    lam = vectors = None
-    label = "dense"
-    if solver in ("arpack", "auto"):
-        result = _port_eigenpairs_arpack(A_tt, B_schur, shift, nmodes, eig_tol)
-        if result is not None:
-            cand_lam, cand_vec = result
-            cand_phys = np.count_nonzero(np.real(kk + cand_lam) > 0.0)
-            if int(cand_phys) >= nmodes:
-                lam, vectors = cand_lam, cand_vec
-                label = "arpack"
-    # Dense fallback when ARPACK does not converge or yields too few physical
-    # modes (the shift sits at the bottom of the spectrum, so spurious
-    # negative-kc^2 modes can crowd out the physical ones).
-    if lam is None:
+    if solver == "dense":
         lam, vectors = _port_eigenpairs_dense(A_tt, B_schur)
-        label = "dense"
+        return (
+            np.asarray(lam, dtype=complex),
+            np.asarray(vectors, dtype=complex),
+            "dense",
+        )
+
+    if solver not in ("arpack", "auto"):
+        raise ValueError(
+            f"unknown solver {solver!r}; use 'dense', 'arpack' or 'auto'"
+        )
+
+    result = _port_eigenpairs_arpack(A_tt, B_schur, shift, nmodes, eig_tol)
+    if result is None:
+        raise RuntimeError(
+            "ARPACK shift-invert did not converge for the port pencil; "
+            "try solver='dense' or a different shift"
+        )
+    cand_lam, cand_vec = result
+    cand_phys = np.count_nonzero(np.real(kk + cand_lam) > 0.0)
+    if int(cand_phys) < nmodes:
+        raise RuntimeError(
+            f"ARPACK returned only {int(cand_phys)} physical modes, "
+            f"fewer than the requested {nmodes}; try solver='dense' or "
+            "a different shift"
+        )
     return (
-        np.asarray(lam, dtype=complex),
-        np.asarray(vectors, dtype=complex),
-        label,
+        np.asarray(cand_lam, dtype=complex),
+        np.asarray(cand_vec, dtype=complex),
+        "arpack",
     )
 
 

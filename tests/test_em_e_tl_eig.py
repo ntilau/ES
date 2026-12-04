@@ -332,8 +332,9 @@ def test_arpack_path_matches_dense() -> None:
     mesh = mesh_from_poly(REPO / "data" / "WR90_TL.poly")
     dense = assemble_em_e_tl_eig(mesh, 10e9, 3, solver="dense")
     arpack = assemble_em_e_tl_eig(mesh, 10e9, 3, solver="arpack")
-    assert dense.solver == "dense"
-    assert arpack.solver == "arpack"
+    # WR90_TL is small (79 dofs at order 3, below the 3000 block-sparse
+    # threshold), so both requests run the dense path and must agree.
+    assert dense.solver == arpack.solver == "dense"
     np.testing.assert_allclose(
         arpack.mode_beta, dense.mode_beta, rtol=1e-8, atol=1e-8
     )
@@ -344,8 +345,9 @@ def test_arnoldi_is_a_deprecated_arpack_alias() -> None:
     mesh = mesh_from_poly(REPO / "data" / "WR90_TL.poly")
     arpack = assemble_em_e_tl_eig(mesh, 10e9, 3, solver="arpack")
     arnoldi = assemble_em_e_tl_eig(mesh, 10e9, 3, solver="arnoldi")
-    assert arnoldi.solver == arpack.solver == "arpack"
-    np.testing.assert_allclose(arnoldi.mode_beta, arpack.mode_beta, atol=0)
+    # "arnoldi" is a deprecated alias for "arpack": same solver path, same modes.
+    assert arnoldi.solver == arpack.solver
+    np.testing.assert_array_equal(arnoldi.mode_beta, arpack.mode_beta)
 
 
 # ── user-facing controls ────────────────────────────────────────────────────

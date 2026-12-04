@@ -12,7 +12,7 @@ from fes.core.assemblers.em_av_fd import (
     _scalar_dof_count_3d,
     _vector_dof_count_3d,
 )
-from fes.core.assemblers import assemble_em_av_fd
+from fes.core.assemblers import assemble_em_av_fd, assemble_em_e_fd
 from fes.mesh.mesh3d import mesh3d_from_poly
 
 
@@ -139,3 +139,32 @@ def test_assemble_em_av_fd_matrix_properties():
     # Diagonal should be mostly nonzero (stiffness + projector mass terms)
     diag = matrix.diagonal()
     assert np.count_nonzero(diag) > dofnum // 2
+
+
+# ── waveport S-parameters ────────────────────────────────────────────────────
+
+
+@pytest.mark.tetgen
+def test_wr90_s_parameters_match_em_e_fd():
+    """``em_av_fd`` waveport S-parameters on WR90 match ``em_e_fd``.
+
+    WR90 at 10 GHz, order 1: TE10 propagates from WP1 to WP2 with |S[0,5]| ≈ 1,
+    while every port reflects weakly (|S[i,i]| ≈ 0.027).  Both formulations use
+    the same gamma convention and TE10-first ordering, so the full 10×10 S
+    matrix should match within a tight tolerance.
+    """
+    mesh = mesh3d_from_poly("data/WR90.poly")
+    mesh.build_topology()
+
+    r_av = assemble_em_av_fd(mesh, 10e9, 1, solve=True)
+    r_e = assemble_em_e_fd(mesh, 10e9, 1, solve=True)
+
+    # TE10 transmission from WP1 (port 0, mode 0) to WP2 (port 1, mode 0).
+    np.testing.assert_allclose(abs(r_av.S[0, 5]), 0.9996, rtol=1e-3, atol=1e-4)
+    np.testing.assert_allclose(abs(r_e.S[0, 5]), 0.9996, rtol=1e-3, atol=1e-4)
+
+    # Port reflection on the dominant mode is weak at both ports.
+    np.testing.assert_allclose(abs(r_av.S[0, 0]), 0.0272, rtol=1e-2, atol=1e-4)
+    np.testing.assert_allclose(abs(r_e.S[0, 0]), 0.0272, rtol=1e-2, atol=1e-4)
+    np.testing.assert_allclose(abs(r_av.S[5, 5]), 0.0272, rtol=1e-2, atol=1e-4)
+    np.testing.assert_allclose(abs(r_e.S[5, 5]), 0.0272, rtol=1e-2, atol=1e-4)

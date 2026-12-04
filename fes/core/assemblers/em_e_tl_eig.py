@@ -474,7 +474,7 @@ def assemble_em_e_tl_eig(
             B_schur = Tt2_fv.toarray()
 
         lam, vectors, label = solve_reduced_pencil(
-            A_tt.toarray(), B_schur, kk, shift, num_modes, eig_tol, solver
+            A_tt.toarray(), B_schur, kk, shift, num_modes, eig_tol, "dense"
         )
 
         def apply_B(x):

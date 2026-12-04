@@ -383,16 +383,12 @@ def _port_modes(
     n_modes: Optional[int] = None,
     shift: Optional[float] = None,
     eig_tol: float = 0.0,
-    solver: str = "auto",
 ) -> FDPort:
     """``assembler::compute_waveport_modes`` for a single boundary.
 
-    *solver* selects how the reduced port pencil is solved: ``"arpack"``
-    (shift-invert ARPACK on the SuperLU-factorised operator, the default) or
-    ``"dense"`` (full generalized eigensolve, bit-comparable with the reference
-    C++ binary).  ``"auto"`` is an alias for ``"arpack"``.  *n_modes* overrides
-    the port's ``num_modes`` and *shift* overrides the derived shift
-    ``-k0^2*maxepsr*maxmur``.
+    The reduced port pencil is solved with shift-invert ARPACK on the
+    SuperLU-factorised operator.  *n_modes* overrides the port's ``num_modes``
+    and *shift* overrides the derived shift ``-k0^2*maxepsr*maxmur``.
     """
     faces = [int(fid) for fid in mesh.faces_for_boundary(bc)]
     cdofs = [face_dof_map(mesh, order, fid) for fid in faces]
@@ -479,12 +475,22 @@ def _port_modes(
     A_tt, B_schur = _port_reduced_pencil(tmpA, tmpB, numt, numz)
 
     lam, vectors, _label = solve_reduced_pencil(
-        A_tt, B_schur, kk, shift, nmodes, eig_tol, solver
+        A_tt, B_schur, kk, shift, nmodes, eig_tol, "arpack"
     )
 
     beta, mode_vec, mode_vecf, mode_lambda = postprocess_modes(
         kk, k0, lam, vectors, lambda x: B_schur @ x, nmodes, return_lambda=True
     )
+
+    # Convert from beta_phys (real for propagating) to the gamma convention
+    # (imaginary for propagating): gamma = sqrt(kc^2 - k0^2) = sqrt(mode_lambda).
+    # This matches em_av_fd and the reference C++ Eigen.cpp ModeBeta.
+    gamma = np.sqrt(mode_lambda)
+    g_real = np.abs(gamma.real)
+    g_imag = np.abs(gamma.imag)
+    g_real[g_real < _GAMMA_TOL] = 0.0
+    g_imag[g_imag < _GAMMA_TOL] = 0.0
+    beta = g_real + 1j * g_imag
 
     mode_vecdof = tmp_edges[tmpDirdofv]
     impedance = 0.0
@@ -515,7 +521,6 @@ def compute_waveguide_modes(
     n_modes: Optional[int] = None,
     shift: Optional[float] = None,
     eig_tol: float = 0.0,
-    solver: str = "auto",
 ) -> List[dict]:
     """Compute the waveguide port eigenmodes of a 3D model.
 
@@ -523,8 +528,7 @@ def compute_waveguide_modes(
     (``St - k0^2 Tt`` vs ``Tt2`` with the scalar-face DOFs eliminated by the
     Zhu-Cangellaris Schur complement) and solves for the propagation
     constants, cutoff wavenumbers and cutoff frequencies.  The eigenproblem is
-    solved with ARPACK shift-invert by default (``solver="auto"``) with a dense
-    fallback.
+    solved with ARPACK shift-invert.
 
     Returns a list of dicts, one per port, with keys ``name``, ``label``,
     ``num_modes``, ``mode_beta``, ``kc``, ``cutoff``, ``propagating`` and
@@ -556,12 +560,12 @@ def compute_waveguide_modes(
             n_modes=n_modes,
             shift=shift,
             eig_tol=eig_tol,
-            solver=solver,
         )
         beta = np.asarray(port.mode_beta, dtype=complex)
-        kc = np.sqrt(np.abs(kk - beta * beta)).real
+        # gamma convention: gamma^2 = kc^2 - k0^2, so kc^2 = k0^2 + gamma^2 = kk + beta*beta
+        kc = np.sqrt(np.abs(kk + beta * beta)).real
         cutoff = kc * C0 / (2.0 * PI)
-        propagating = (np.abs(beta.imag) < _GAMMA_TOL) & (beta.real > 0.0)
+        propagating = (np.abs(beta.real) < _GAMMA_TOL) & (beta.imag > 0.0)
         ports.append(
             {
                 "name": port.name,
@@ -589,7 +593,6 @@ def assemble_em_e_fd(
     solve: bool = True,
     e_inc: Optional[Sequence[float]] = None,
     k_inc: Optional[Sequence[float]] = None,
-    solver: str = "auto",
     eig_tol: float = 0.0,
     log=None,
 ) -> FDSystem:
@@ -600,9 +603,8 @@ def assemble_em_e_fd(
     direction).  As in ``assemble_em_e_fd.cpp`` the incident-wave branch runs
     only when the model has no waveports; with ports the TFE reduction wins.
 
-    ``solver``/``eig_tol`` select how each wave-port eigenproblem is solved:
-    ``"arpack"`` (shift-invert ARPACK, the default) or ``"dense"`` (matches the
-    reference C++); ``"auto"`` is an alias for ``"arpack"``.
+    Wave-port eigenproblems are solved with shift-invert ARPACK; ``eig_tol``
+    controls the ARPACK tolerance.
 
     *log*, when given a :class:`fes.core.log.SolverLog`, receives the
     per-stage assembly and solver timings that make up the reference trace.
@@ -673,14 +675,12 @@ def assemble_em_e_fd(
         t_stage = time.perf_counter()
         port = _port_modes(
             mesh, bc, order, k0, kk, freq, dirdofs, dirdofv, dofnum,
-            solver=solver, eig_tol=eig_tol,
+            eig_tol=eig_tol,
         )
         doftoLeave[port.edges] = False
         ports.append(port)
-        # gamma = alpha + 1j*beta: the port stores |beta| + 1j*|alpha|.
-        port_gammas[bc.name] = np.array(
-            [complex(beta.imag, beta.real) for beta in port.mode_beta]
-        )
+        # mode_beta is already in gamma convention (alpha + j*beta_phys)
+        port_gammas[bc.name] = np.asarray(port.mode_beta, dtype=complex)
         boundary_times.append((bc.name, time.perf_counter() - t_stage))
 
     if log is not None and boundary_times:
