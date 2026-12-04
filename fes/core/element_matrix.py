@@ -43,6 +43,7 @@ from ..constants import Z0
 from .quadrature import quadrature_2d, quadrature_3d
 from .shape import shape_2d
 from .shape3d import shape_3d, vector_dof_count_3d
+from .shape_hdiv import shape_hdiv_2d, shape_hdiv_3d
 
 __all__ = [
     "MAX_ASSEMBLY_ORDER",
@@ -50,12 +51,14 @@ __all__ = [
     "FaceElement2D",
     "Material",
     "MixedElement2D",
+    "div_hdiv",
     "einc_face_vector",
     "element_matrices_2d_mixed",
     "element_matrices_3d",
     "element_matrices_face",
     "face_axes",
     "face_frame",
+    "mass_hdiv",
     "tetrahedron_jacobian",
     "triangle_jacobian",
 ]
@@ -481,3 +484,82 @@ def element_matrices_2d_mixed(order: int, geo: np.ndarray) -> MixedElement2D:
         Tz=tz * scale,
         G=g * scale,
     )
+
+
+# ── H(div): Raviart-Thomas RT0 element matrices ─────────────────────────────
+
+
+def _hdiv_signs(signs, n: int) -> np.ndarray:
+    """Validate/normalize the per-column orientation signs of one element."""
+    if signs is None:
+        return np.ones(n)
+    signs = np.asarray(signs, dtype=float)
+    if signs.shape != (n,):
+        raise ValueError(f"signs must have shape ({n},), got {signs.shape}")
+    if not np.all(np.isin(signs, (-1.0, 1.0))):
+        raise ValueError("H(div) orientation signs must each be +1 or -1")
+    return signs
+
+
+def mass_hdiv(
+    order: int,
+    geo: np.ndarray,
+    signs: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Return the RT0 mass matrix ``M_ij = int N_i . N_j dx``.
+
+    ``geo`` is ``(4, 3)`` for a tetrahedron or ``(3, 2)`` for a triangle.
+    *signs* are the per-column orientation signs from
+    :func:`fes.core.dof.hdiv_dof_map`; they flip basis columns so adjacent
+    elements share one global normal direction.  The result is real,
+    symmetric and positive definite.
+    """
+    geo = np.asarray(geo, dtype=float)
+    if geo.shape == (4, 3):
+        det_j, _ = tetrahedron_jacobian(geo)
+        points, weights = quadrature_3d(order + 1)
+        basis = shape_hdiv_3d(order, points, geo)
+    elif geo.shape == (3, 2):
+        det_j, _ = triangle_jacobian(geo)
+        points, weights = quadrature_2d(order + 1)
+        basis = shape_hdiv_2d(order, points, geo)
+    else:
+        raise ValueError(
+            "geo must be (4, 3) for a tetrahedron or (3, 2) for a triangle"
+        )
+
+    s = _hdiv_signs(signs, basis.N.shape[1])
+    m = np.einsum("q,qia,qja->ij", weights, basis.N, basis.N) * det_j
+    return m * np.outer(s, s)
+
+
+def div_hdiv(
+    order: int,
+    geo: np.ndarray,
+    signs: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Return the mixed H(div)×H(grad) divergence matrix.
+
+    ``D_ia = int (div N_i) lambda_a dx`` with ``lambda_a`` the P1 nodal
+    (barycentric) basis.  ``geo`` selects the element as in :func:`mass_hdiv`;
+    the result has shape ``(ndof, 4)`` on a tetrahedron and ``(ndof, 3)`` on a
+    triangle.  *signs* behaves exactly as in :func:`mass_hdiv` and flips rows.
+    """
+    geo = np.asarray(geo, dtype=float)
+    if geo.shape == (4, 3):
+        det_j, _ = tetrahedron_jacobian(geo)
+        points, weights = quadrature_3d(order + 1)
+        basis = shape_hdiv_3d(order, points, geo)
+    elif geo.shape == (3, 2):
+        det_j, _ = triangle_jacobian(geo)
+        points, weights = quadrature_2d(order + 1)
+        basis = shape_hdiv_2d(order, points, geo)
+    else:
+        raise ValueError(
+            "geo must be (4, 3) for a tetrahedron or (3, 2) for a triangle"
+        )
+
+    s = _hdiv_signs(signs, basis.N.shape[1])
+    lam = np.column_stack([1.0 - points.sum(axis=1), points])
+    d = np.einsum("q,qi,qa->ia", weights, basis.div, lam) * det_j
+    return d * s[:, None]

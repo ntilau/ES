@@ -2,8 +2,8 @@
 
 ## Status summary
 
-**Branch:** `main` — ahead of `origin/main` by 2 commits (`a3edea1`, `6dcf1ac`)
-**Test suite:** 552 passed, 0 failed
+**Branch:** `main`
+**Test suite:** 570 passed, 0 failed
 **Ruff:** clean on all files
 
 ## Completed phases
@@ -25,10 +25,18 @@ registered in `fes/drivers.py`.
 
 ## Backlog — planned features
 
-### 1. H(div)-conforming function space
+### 1. H(div)-conforming function space (RT0 done)
 
 **Goal:** add Raviart–Thomas H(div) elements alongside the existing H(curl) (Nedelec) and
 H(grad) (Lagrange) kernels, so flux-conservative and mixed formulations can be assembled.
+
+**Status:** the lowest-order space (RT0) is implemented and covered by 18 tests in
+`tests/test_hdiv.py`. `fes/core/shape_hdiv.py` evaluates the reference basis and its
+affine Piola push-forward on triangles and tetrahedra; `fes/core/dof.py` adds
+`hdiv_dof_count` and `hdiv_dof_map`, which returns `HDivDOF(ids, signs)` with the
+per-entity orientation that gives adjacent elements one shared normal-flux DOF; and
+`fes/core/element_matrix.py` adds `mass_hdiv` (`∫ N_i·N_j`) and `div_hdiv`
+(`∫ (∇·N_i) q_j`). Remaining: RT1, the mixed assembler, and driver registration.
 
 **Implementation steps:**
 
@@ -89,7 +97,7 @@ multigrid-preconditioned iterative solve, to close the factor+solve gap document
 |---|---|---|
 | `em_et_fd` — in-plane (transverse) E, 2D vector edge-element solver | new 2D assembler + port BCs | Medium |
 | 2D eigenmode solver with multilevel mode projection (extends the single-level `em_e_tl_eig`) | `fes/core/assemblers/em_e_tl_eig.py` + projection operators | Medium–Hard |
-| 3D→2D cross-section extraction (refine a 3D face group, emit a 2D mesh) | `fes/mesh/` (new extraction routine) | Medium |
+| 3D→2D extraction — `mesh2d_from_mesh3d(mesh3d, label)` builds and returns a new `Mesh2D` from the 3D faces carrying the given `label` (isolate the labelled face group and emit its 2D mesh) | `fes/mesh/` (new extraction routine) | Medium |
 | ANSYS `.ansys` mesh reader — **blocked**: no sample files to validate against | `fes/mesh/` | Medium |
 | Modified electrostatic solver (two-pass run with a tensor-material property handler) | `fes/core/assemblers/em_e_qs.py` variant | Low |
 
@@ -133,5 +141,6 @@ Source: `/home/nxf84797/Downloads/Code/pCELL/`
 
 ## Next steps
 
-Work the backlog in order: (1) H(div) function space, (2) multigrid preconditioner —
-these are the highest-value items. Then the lower-priority table above.
+The RT0 kernels for item (1) are in place. Next: add the mixed H(div)×H(grad) assembler
+and driver registration, then RT1 (face-interior moments). After that, work item (2), the
+multigrid preconditioner, followed by the lower-priority table above.

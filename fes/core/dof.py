@@ -35,6 +35,9 @@ block starts with the lowest-order edge functions and adds the next layer on top
 ``edge`` here means the entry of ``mesh.face_edges`` for that face (2D) or
 ``mesh.tet_edges`` for that tetrahedron (3D), so the numbers depend on the
 global edge numbering the mesher produced.
+
+The H(div) RT0 space uses a separate numbering: one DOF per edge (2D) or per
+face (3D), with the orientation signs returned by :func:`hdiv_dof_map`.
 """
 
 from __future__ import annotations
@@ -50,7 +53,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 __all__ = [
     "MAX_ORDER",
     "FaceDOF",
+    "HDivDOF",
     "face_dof_map",
+    "hdiv_dof_count",
+    "hdiv_dof_map",
     "scalar_dof_count",
     "scalar_dof_map",
     "vector_dof_count",
@@ -84,6 +90,21 @@ class FaceDOF(NamedTuple):
 
     s: np.ndarray
     v: np.ndarray
+
+
+class HDivDOF(NamedTuple):
+    """The global H(div) DOF numbers of one element and their orientation signs.
+
+    ``ids``   shape ``(3,)`` on a triangle or ``(4,)`` on a tetrahedron: the
+              global edge (2D) or face (3D) id associated with each local
+              RT0 basis column.
+    ``signs`` shape ``(3,)``/``(4,)``, each ``+1`` or ``-1``: multiply local
+              basis column ``i`` by ``signs[i]`` so that its flux through the
+              global entity is ``+1`` along the mesh-wide normal direction.
+    """
+
+    ids: np.ndarray
+    signs: np.ndarray
 
 
 def _face_edges(mesh: "Mesh2D | Mesh3D", face_id: int) -> np.ndarray:
@@ -391,3 +412,111 @@ def vector_dof_map_batch(mesh: "Mesh3D", order: int) -> np.ndarray:
     for k in range(12):
         v[:, 72 + k] = 4 * n_edges + 12 * n_faces + k * n_tetras + tet_id
     return v
+
+
+# ── H(div): Raviart-Thomas RT0 ─────────────────────────────────────────────
+
+#: Local edges of the triangle, column ``i`` opposite local vertex ``i``.
+_LOCAL_EDGES_2D = ((1, 2), (0, 2), (0, 1))
+
+#: Local faces of the tetrahedron, column ``i`` opposite local vertex ``i``.
+_LOCAL_FACES_3D = ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2))
+
+#: Flux of the reference RT0 basis through the associated reference entity,
+#: measured along the normal built from the local vertex order in
+#: :mod:`fes.core.shape_hdiv`.  These signs turn that flux into ``+1``.
+_HDIV_EDGE_REF_SIGN = np.array([1.0, -1.0, 1.0])
+_HDIV_FACE_REF_SIGN = np.array([1.0, -1.0, 1.0, -1.0])
+
+
+def hdiv_dof_count(mesh: "Mesh2D | Mesh3D", order: int = 1) -> int:
+    """Return the number of global H(div) DOFs on a 2D or 3D mesh.
+
+    RT0 has one DOF per edge on a 2D mesh and one per face on a 3D mesh.
+    """
+    if int(order) != 1:
+        raise ValueError(
+            "only the lowest-order Raviart-Thomas space (RT0) is implemented; "
+            f"got order {order}"
+        )
+    return mesh.n_faces if _is_3d(mesh) else mesh.n_edges
+
+
+def hdiv_dof_map(
+    mesh: "Mesh2D | Mesh3D", order: int, element_id: int
+) -> HDivDOF:
+    """Return the global H(div) DOF ids and orientation signs of one element.
+
+    *element_id* is a triangle id on a 2D mesh and a tetrahedron id on a 3D
+    one.  The local columns follow :func:`fes.core.shape_hdiv.shape_hdiv_2d` /
+    :func:`~fes.core.shape_hdiv.shape_hdiv_3d`: column ``i`` is the entity
+    opposite local vertex ``i``.
+
+    A shared edge/face receives a single global id.  Its normal direction is
+    fixed by the sorted global edge/face row (2D: ``rot(p_b - p_a)`` with
+    ``a < b``; 3D: ``(q1-q0) x (q2-q0)`` for the sorted face vertices).  The
+    returned ``signs`` make each local basis column have unit flux along that
+    global normal, so adjacent elements agree on the shared DOF.
+    """
+    if int(order) != 1:
+        raise ValueError(
+            "only the lowest-order Raviart-Thomas space (RT0) is implemented; "
+            f"got order {order}"
+        )
+    if _is_3d(mesh):
+        return _hdiv_dof_map_tet(mesh, element_id)
+    return _hdiv_dof_map_tri(mesh, element_id)
+
+
+def _normal_dot_sign(a: np.ndarray, b: np.ndarray) -> float:
+    scale = float(np.dot(a, b))
+    if scale == 0.0:
+        raise ValueError("degenerate element: edge/face normal is indeterminate")
+    return 1.0 if scale > 0.0 else -1.0
+
+
+def _hdiv_dof_map_tri(mesh: "Mesh2D", tri_id: int) -> HDivDOF:
+    if getattr(mesh, "face_edges", None) is None:
+        raise ValueError(
+            "mesh.face_edges is empty; run build_2d_edge_connectivity() first"
+        )
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    if nodes.shape[1] > 2:
+        nodes = nodes[:, :2]
+    tri = np.asarray(mesh.faces[tri_id], dtype=np.int64)
+    edges = np.asarray(mesh.face_edges[tri_id], dtype=np.int64)
+    if edges.shape != (3,):
+        raise ValueError("a triangle needs exactly three local edges")
+
+    signs = np.ones(3)
+    for i, (j, k) in enumerate(_LOCAL_EDGES_2D):
+        a, b = int(tri[j]), int(tri[k])
+        e_local = nodes[b] - nodes[a]
+        edge_id = int(edges[i])
+        ga, gb = int(mesh.edges[edge_id, 0]), int(mesh.edges[edge_id, 1])
+        e_global = nodes[gb] - nodes[ga]
+        signs[i] = _HDIV_EDGE_REF_SIGN[i] * _normal_dot_sign(e_local, e_global)
+    return HDivDOF(ids=edges.copy(), signs=signs)
+
+
+def _hdiv_dof_map_tet(mesh: "Mesh3D", tet_id: int) -> HDivDOF:
+    if getattr(mesh, "tet_faces", None) is None:
+        raise ValueError(
+            "mesh.tet_faces is empty; run build_tet_connectivity() first"
+        )
+    nodes = np.asarray(mesh.nodes, dtype=float)
+    tet = np.asarray(mesh.tetras[tet_id], dtype=np.int64)
+    faces = np.asarray(mesh.tet_faces[tet_id], dtype=np.int64)
+    if faces.shape != (4,):
+        raise ValueError("a tetrahedron needs exactly four local faces")
+
+    signs = np.ones(4)
+    for i, (j, k, ell) in enumerate(_LOCAL_FACES_3D):
+        pj, pk, pl = nodes[tet[j]], nodes[tet[k]], nodes[tet[ell]]
+        local_cross = np.cross(pk - pj, pl - pj)
+        q0, q1, q2 = nodes[np.asarray(mesh.faces[int(faces[i])], dtype=np.int64)]
+        global_cross = np.cross(q1 - q0, q2 - q0)
+        signs[i] = _HDIV_FACE_REF_SIGN[i] * _normal_dot_sign(
+            local_cross, global_cross
+        )
+    return HDivDOF(ids=faces.copy(), signs=signs)
