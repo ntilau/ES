@@ -1,7 +1,7 @@
 """N2F - Near-field to far-field transformations with model order reduction.
 
 Near-field to far-field transformations with model order reduction, bundled
-under the MIT license; see the repository-root ``LICENSE``.
+under the AGPL-3.0 license; see the repository-root ``LICENSE``.
 """
 
 # Import submodules

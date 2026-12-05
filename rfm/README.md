@@ -313,3 +313,8 @@ legitimately clamps the response (for example, a gain of 2 toward 1).
   `ScanForValidDUM`/`ScanForValidMOD` wrappers return `''`.
 * Port indices in the Python API are zero-based, unlike MATLAB's one-based
   indices.
+
+## License
+
+GNU Affero General Public License v3.0 — see the repository-root
+[`LICENSE`](../LICENSE).

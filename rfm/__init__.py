@@ -1,6 +1,8 @@
 """
 rfm RFM Implementation
 
+Licensed under the AGPL-3.0; see the repository-root ``LICENSE``.
+
 An RFM (Rational Function Model) implementation for Descriptor Unit Model (DUM)
 creation, manipulation, analysis, and conversion. Designed for LTI system identification,
 model order reduction, and RF/microwave applications.

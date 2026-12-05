@@ -81,7 +81,7 @@ the formulation. Triangle meshes 2D and writes an `.npz` cache next to the
 binary). Native mesher sources are expected under `dep/` and are not vendored as
 binaries.
 
-**Bundled modules** (independent of the FEM pipeline, MIT licensed, only core
+**Bundled modules** (independent of the FEM pipeline, AGPL-3.0 licensed, only core
 deps): `mm` (modal matching), `n2f` (near-field → far-field Huygens/Kottler
 transforms), `rfm` (Touchstone I/O, Vector Fitting, pole-residue macromodeling,
 passivity). Each has its own README and suite under `tests/`.
@@ -95,8 +95,8 @@ passivity). Each has its own README and suite under `tests/`.
 - `.poly` format: TetGen PLC sections plus custom trailing sections; `#Regions`
   (alias `#Solids`) materials match mesh region attributes by line order;
   `#Boundaries` carries the boundary label.
-- Do not add per-package license copies — the root `LICENSE` covers ElectroSoft
-  and the bundled `mm`, `n2f`, `rfm` packages.
+- Do not add per-package license copies — ElectroSoft and the bundled `mm`,
+  `n2f`, `rfm` packages are licensed under AGPL-3.0 (root `LICENSE`).
 - No `.cursor/` or `.github/copilot-instructions.md` rule files exist in this
   repo.
 

@@ -3,7 +3,7 @@
 `n2f` transforms near fields sampled on a closed surface into far-field
 radiation patterns using Huygens' principle in its scalar form and the
 Kottler surface-current formulation in its vector form. It is bundled under
-the MIT license (see the repository-root [`LICENSE`](../LICENSE)); the
+the AGPL-3.0 license (see the repository-root [`LICENSE`](../LICENSE)); the
 original package name was `pyn2f`.
 
 The package is independent of the ElectroSoft finite-element pipeline and uses only

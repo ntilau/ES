@@ -1,6 +1,6 @@
 """Tests for the bundled near-field to far-field library (:mod:`n2f`).
 
-The package is bundled under the MIT license; these tests cover the
+The package is bundled under the AGPL-3.0 license; these tests cover the
 geometry builders, coordinate transforms, utilities, the scalar Huygens
 transformation (checked against the direct point-source far field) and the
 vector far-field reference solver.

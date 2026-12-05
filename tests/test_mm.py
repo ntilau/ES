@@ -1,6 +1,6 @@
 """Tests for the bundled modal-matching solver (:mod:`mm`).
 
-The package is bundled under the MIT license; these tests
+The package is bundled under the AGPL-3.0 license; these tests
 cover the modal primitives, the port-block bookkeeping, the frequency/topology
 validation helpers and the bundled benchmark scripts.
 """

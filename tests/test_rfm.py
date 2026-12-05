@@ -1,6 +1,6 @@
 """Tests for the bundled rational-function-model library (:mod:`rfm`).
 
-The package is bundled under the MIT license (upstream package name ``pyrfm``).
+The package is bundled under the AGPL-3.0 license (upstream package name ``pyrfm``).
 These tests cover the DUM/Macromodel containers, Touchstone I/O (port order,
 formats, wrapping and round trips), Vector Fitting (recovery of a known
 rational response), passivity checking, extraction/conversion utilities and

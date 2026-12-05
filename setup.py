@@ -4,7 +4,7 @@ setup(
     name="fes",
     # setuptools requires the field; ElectroSoft does not track releases.
     version="0.0.0",
-    license="MIT",
+    license="AGPL-3.0-only",
     packages=find_packages(),
     package_data={
         "mm": ["README.md", "HFSSe.csv", "HFSSh.csv"],
@@ -46,7 +46,7 @@ setup(
         "Development Status :: 4 - Beta",
         "Intended Audience :: Science/Research",
         "Intended Audience :: Education",
-        "License :: OSI Approved :: MIT License",
+        "License :: OSI Approved :: GNU Affero General Public License v3",
         "Programming Language :: Python :: 3",
         "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",

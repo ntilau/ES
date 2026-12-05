@@ -1,5 +1,5 @@
 """Modal-matching waveguide solver (Python port of a MATLAB toolbox), bundled
-under the MIT license; see the repository-root ``LICENSE``.
+under the AGPL-3.0 license; see the repository-root ``LICENSE``.
 
 The public surface mirrors the original flat layout: :mod:`mm.core`
 holds the numerical routines, :mod:`mm.lib` provides one wrapper module

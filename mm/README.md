@@ -2,7 +2,7 @@
 
 `mm` computes generalised scattering matrices (GSMs) for rectangular
 waveguide structures by mode matching. It is a Python port of a MATLAB
-toolbox, bundled with ElectroSoft under the MIT license (see the repository-root
+toolbox, bundled with ElectroSoft under the AGPL-3.0 license (see the repository-root
 [`LICENSE`](../LICENSE)).
 
 The package is independent of the ElectroSoft finite-element pipeline: it has no

@@ -196,9 +196,9 @@ fes/
 │   ├── options.py    # legacy and documented argv parsers
 ├── mesh/             # .poly I/O, Triangle/TetGen backends, topology, caches
 ├── post/             # mesh, field and radiation VTK writers
-mm/                   # modal-matching solver (MIT)
-n2f/                  # near-field → far-field transforms (MIT)
-rfm/                  # rational function models, vector fitting (MIT)
+mm/                   # modal-matching solver (AGPL-3.0)
+n2f/                  # near-field → far-field transforms (AGPL-3.0)
+rfm/                  # rational function models, vector fitting (AGPL-3.0)
 tools/                # reference capture scripts, mesher builds
 tests/                # unit and integration gates
 setup.py              # pip-installable package
@@ -238,7 +238,7 @@ pipeline:
 - **`rfm`** — rational function models: Touchstone I/O, Vector Fitting,
   pole-residue macromodels, and passivity checks/enforcement.
 
-All three are MIT-licensed and bundled for convenience; see
+All three are AGPL-3.0-licensed and bundled for convenience; see
 [`mm/README.md`](mm/README.md),
 [`n2f/README.md`](n2f/README.md) and [`rfm/README.md`](rfm/README.md) for
 per-package APIs and examples, or
@@ -321,6 +321,6 @@ The bundled `mm`, `n2f` and `rfm` modules use only the core dependencies.
 
 Copyright (c) 2008-2026 Laurent Ntibarikure.
 
-MIT License — see [LICENSE](LICENSE). The same single license file covers the
-repository and the bundled `mm`, `n2f` and `rfm` packages; their duplicate
-per-package license copies have been merged into it.
+GNU Affero General Public License v3.0 — see [LICENSE](LICENSE). The same
+single license file covers the repository and the bundled `mm`, `n2f` and
+`rfm` packages.

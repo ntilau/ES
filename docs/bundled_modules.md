@@ -11,10 +11,10 @@ numerical path (neither the reference assemblers nor the legacy
 | `n2f` | Near-field to far-field transformation by Huygens/Kottler integration, with SVD model-order reduction |
 | `rfm` | Rational function models: Touchstone I/O, Vector Fitting, pole-residue macromodels, passivity checking |
 
-All three packages are MIT-licensed (Copyright (c) 2008-2026 Laurent Ntibarikure).
-Their license texts are identical and have been merged into the single
-repository-root [`LICENSE`](../LICENSE), which covers ElectroSoft and the bundled
-packages alike; there are no per-package license copies.
+All three packages are AGPL-3.0-licensed (Copyright (c) 2008-2026 Laurent
+Ntibarikure). Their license texts are identical and have been merged into the
+single repository-root [`LICENSE`](../LICENSE), which covers ElectroSoft and the
+bundled packages alike; there are no per-package license copies.
 
 Each package carries its own README with the full API tour and examples:
 [`mm/README.md`](../mm/README.md), [`n2f/README.md`](../n2f/README.md) and
