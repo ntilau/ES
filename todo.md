@@ -3,7 +3,7 @@
 ## Status summary
 
 **Branch:** `main`
-**Test suite:** 637 passed, 0 failed
+**Test suite:** 643 passed, 0 failed
 **Ruff:** clean on all files
 
 ## Completed phases
@@ -105,8 +105,9 @@ multigrid-preconditioned iterative solve, to close the factor+solve gap document
 p=4, 35% of the Python runtime).
 
 **Status:** implemented in `fes/core/multigrid.py` and integrated into the H(curl)
-(`em_e_fd`), 2D scalar (`em_ez_fd`) and electrostatic (`em_e_qs`) solves. Direct
-SuperLU remains the default; the iterative path is opt-in with `+mg`.
+(`em_e_fd`), 2D scalar (`em_ez_fd`), electrostatic (`em_e_qs`) and mixed A-V
+(`em_av_fd`, scalar/vector pairs) solves. Direct SuperLU remains the default;
+the iterative path is opt-in with `+mg`.
 
 **Design — nested p-levels, no geometric hierarchy.** The bases are hierarchical and
 the global numbering keeps the lower-order functions in the leading DOFs, so
@@ -133,6 +134,14 @@ whose prefixes the levels use are:
 - Reduced TFE systems are ordered `[port modal amplitudes; ascending non-wave DOFs]`.
   A coarse interior set is therefore a prefix, and the port rows/columns are carried
   identically at every level (`port_count` in `nested_level_indices`).
+- Mixed formulations (`em_av_fd`) number unknowns `[scalar V; vector A]`. The two
+  chains are paired positionally with `mixed_level_orders`: `[(1,1)]`,
+  `[(2,2),(1,1)]`, `[(3,3),(2,2),(1,1)]`, and `[(4,4),(4,2),(4,1)]` — the scalar
+  block stays at order 4 because its cardinal basis has no p-levels, while the
+  vector block descends through 2 and 1. A level keeps the scalar ids below
+  `scalar_dof_count(p_s)` and the vector ids below
+  `scalar_offset + vector_dof_count(p_v)`; `mixed_level_indices` converts those
+  thresholds into positions in the `[port modals; system indices]` vector.
 
 **V-cycle and solver policy.**
 
@@ -152,11 +161,17 @@ whose prefixes the levels use are:
   whole block to the direct path so the output stays internally consistent.
 
 **Integration.** `fes/core/assemblers/em_e_fd.py` (reduced and incident paths),
-`em_ez_fd.py` and `em_e_qs.py` construct the level index arrays and call
-`solve_linear_system`; `FDSystem`, `TMzSystem` and `QSSystem` carry `solver_stats`.
-`fes/drivers.py` maps `Options` through `SolverOptions.from_options` (`spd=True` for
-electrostatics). CLI flags: `+mg`, `+mg_damping D`, `+mg_sweeps N`, `+mg_min_dof N`,
-and the existing `+gmres TOL [RESTART]` for tolerance/restart.
+`em_ez_fd.py`, `em_e_qs.py` and `em_av_fd.py` (reduced TFE and incident paths)
+construct the level index arrays and call `solve_linear_system`;
+`FDSystem`, `TMzSystem`, `QSSystem` and `AVSystem` carry `solver_stats`.
+`em_av_fd` passes `solver=SolverOptions.from_options(options, spd=False)` from the
+driver and builds its levels with `mixed_level_indices(mesh, order, nonwave_ids,
+scalar_offset=dofnum_s, port_count=wave_ports_num)`; the incident path uses the
+full `arange(dofnum)` system. As for `em_e_fd`, orders below 2 use the direct
+path because they have no nested coarse level. `fes/drivers.py` maps `Options`
+through `SolverOptions.from_options` (`spd=True` for electrostatics). CLI flags:
+`+mg`, `+mg_damping D`, `+mg_sweeps N`, `+mg_min_dof N`, and the existing
+`+gmres TOL [RESTART]` for tolerance/restart.
 
 **Measured on WR90 (10 GHz, one frequency).**
 
@@ -170,19 +185,24 @@ The p=4 solve used four smoothing sweeps per level (`+mg_sweeps 4`); the default
 sweeps needs roughly 200 iterations at this order. The p=4 hierarchy loses the p=3
 level, which is why its iteration count is much higher than p=2/p=3.
 
-**Tests.** `tests/test_multigrid.py` (21 tests): level-order table; H(curl)/H1
+**Tests.** `tests/test_multigrid.py` (26 tests): level-order table; H(curl)/H1
 leading-block nesting including the p=4→3 exception; prefix and port level indexes;
-coarse operator equals the principal submatrix; V-cycle linearity, SPD symmetry and
-residual reduction; the adaptive damping cap; GMRES/CG versus SuperLU; direct default,
-below-threshold and fallback policy; MG→Jacobi degradation; `em_e_qs` 2D/3D;
-`em_ez_fd` on BilatFilter and WR90 p=2 multigrid-versus-direct. Option and
-CLI parsing is covered in `tests/test_options.py` and `tests/test_cli.py`.
-`tools/bench_multigrid.py` reproduces the timing table (`--json`, `--no-direct`).
+mixed scalar/vector level pairs (including p=4 scalar-kept-fine, nonwave subsets and
+port prefixes) and their validation; coarse operator equals the principal
+submatrix; V-cycle linearity, SPD symmetry and residual reduction; the adaptive
+damping cap; GMRES/CG versus SuperLU; direct default, below-threshold and fallback
+policy; MG→Jacobi degradation; `em_e_qs` 2D/3D; `em_ez_fd` on BilatFilter and WR90
+p=2 multigrid-versus-direct. `tests/test_em_av_fd.py` adds an order-2 incident-wave
+test on a PEC/radiation box: two mixed levels (`[106, 28]`), GMRES-MG converges and
+reproduces the direct solution to round-off. Option and CLI parsing is covered in
+`tests/test_options.py` and `tests/test_cli.py`. `tools/bench_multigrid.py`
+reproduces the timing table (`--json`, `--no-direct`).
 
 **Remaining follow-ups.**
 
-- `em_av_fd` integration (same H(curl) levels, separate assembly path).
-- `em_e_fd_dd` / `em_e_fd_nl`: mixed scalar/vector level maps.
+- `em_e_fd_dd` / `em_e_fd_nl`: route their remaining direct `splu` solves through
+  `solve_linear_system`, using `mixed_level_indices` for the scalar/vector
+  unknowns.
 - Chebyshev or symmetric Gauss-Seidel smoothing (the natural fix for the p=4
   iteration count).
 - Optional permutation of the cubic block so order 4 can use the order-3 coarse level.
@@ -288,7 +308,9 @@ The RT0 and RT1 kernels and both mixed H(div)×H(grad) assembler variants
 `fes/core/dof.py`, `fes/core/assemblers/hdiv.py`; `tests/test_hdiv.py`,
 `tests/test_hdiv_mixed.py`, `tests/test_hdiv_rt1.py`).
 Next: driver registration once a CLI data model for mixed Poisson is decided.
-Item (2), the p-multigrid preconditioner, is implemented — its follow-up list
-is in that section. Item (3), the 3D→2D face-group extraction, is implemented
-in `fes/mesh/extract.py`. The remaining lower-priority table above lists the
-next candidates.
+Item (2), the p-multigrid preconditioner, is implemented and now covers the
+mixed A-V formulation (`em_av_fd`) through the scalar/vector level pairs; its
+remaining follow-ups (`em_e_fd_dd`/`em_e_fd_nl`, smoother and hierarchy
+extensions) are listed in that section. Item (3), the 3D→2D face-group
+extraction, is implemented in `fes/mesh/extract.py`. The remaining
+lower-priority table above lists the next candidates.

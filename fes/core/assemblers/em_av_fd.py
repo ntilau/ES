@@ -36,8 +36,11 @@ Boundary conditions:
 With no waveports and no incident wave the reference throws
 ``Null Right Hand Side``; so does this port.
 
-Deliberate difference from the oracle: the linear solve uses SuperLU on the
-full symmetric expansion of the one-triangle matrix, same as em_e_fd.
+The linear solve defaults to SuperLU on the full symmetric expansion of the
+one-triangle matrix, same as em_e_fd.  ``solver=SolverOptions(...)`` with
+``+mg`` instead runs p-multigrid-preconditioned GMRES; the mixed scalar/vector
+levels come from :func:`fes.core.multigrid.mixed_level_indices`, and the port
+modal amplitudes are carried identically at every level.
 """
 
 from __future__ import annotations
@@ -70,6 +73,7 @@ from ..element_matrix import (
     quadrature_2d,
     shape_2d,
 )
+from ..multigrid import SolverOptions, mixed_level_indices, solve_linear_system
 from .errors import NullRightHandSideError
 from .em_e_fd import _full_symmetric, _dense_to_sparse
 
@@ -151,6 +155,7 @@ class AVSystem:
     nonwave_ids: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
     Sol: Optional[np.ndarray] = None
     S: Optional[np.ndarray] = None
+    solver_stats: Optional[dict] = None
 
     # TFE reduction outputs (populated when wave ports are present)
     Meig: Optional[np.ndarray] = None
@@ -781,12 +786,18 @@ def assemble_em_av_fd(
     eig_tol: float = 0.0,
     shift: Optional[float] = None,
     n_modes: Optional[int] = None,
+    solver: Optional[SolverOptions] = None,
 ) -> AVSystem:
     """Assemble and (by default) solve the 3D H(curl) x H(grad) A-V system.
 
     ``e_inc``/``k_inc`` are the incident plane-wave parameters.  As in
     ``assemble_em_e_fd`` the incident-wave branch runs only when the model has
     no waveports.
+
+    *solver* selects the linear-solve policy for the combined A-V system.
+    ``None`` (the default) and ``method="direct"`` use SuperLU; ``+mg`` maps to
+    a p-multigrid-preconditioned GMRES over the paired scalar/vector levels
+    (:func:`fes.core.multigrid.mixed_level_indices`).
     """
     order = int(order)
     if order < 1 or order > MAX_ORDER:
@@ -882,10 +893,12 @@ def assemble_em_av_fd(
             constH_dofs_v=constH_dofs_v,
             constH_h_values=constH_h_values,
             constH_normal_vecs=constH_normal_vecs,
+            solver=solver,
         )
     if e_inc is not None and k_inc is not None:
         return _incident_solve(
-            result, matrix, dofnum_s, dirdofs_s, dirdofs_v, e_inc, k_inc, solve=solve
+            result, matrix, dofnum_s, dirdofs_s, dirdofs_v, e_inc, k_inc,
+            solve=solve, solver=solver,
         )
     raise NullRightHandSideError("Null Right Hand Side")
 
@@ -900,6 +913,7 @@ def _incident_solve(
     k_inc: Sequence[float],
     *,
     solve: bool,
+    solver: Optional[SolverOptions] = None,
 ) -> AVSystem:
     """Incident-plane-wave right-hand side on ``Radiation`` faces.
 
@@ -978,8 +992,18 @@ def _incident_solve(
     full[all_dirichlet, all_dirichlet] = 1.0
     full = full.tocsr()
 
-    lu = scipy.sparse.linalg.splu(full.tocsc())
-    result.Sol = lu.solve(rhs)
+    opts = solver
+    if opts is not None and order < 2:
+        opts = opts.direct()
+    levels = mixed_level_indices(
+        mesh,
+        order,
+        np.arange(result.dofnum, dtype=np.int64),
+        scalar_offset=dofnum_s,
+    )
+    result.Sol, result.solver_stats = solve_linear_system(
+        full, rhs, levels=levels, is_spd=False, opts=opts
+    )
 
     # ConstE prescribed A values after solve (V = 0 is already correct).
     for fid, Ex, Ey, Ez in result.constE_e_values:
@@ -1014,12 +1038,17 @@ def _reduce_and_solve(
     constH_dofs_v: Optional[np.ndarray] = None,
     constH_h_values: Optional[List[Tuple[int, float, float, float]]] = None,
     constH_normal_vecs: Optional[List[Tuple[int, float, float, float]]] = None,
+    solver: Optional[SolverOptions] = None,
 ) -> AVSystem:
     """Build the TFE-reduced AV system, its right-hand side, and optionally solve.
 
     The reduced system has size ``(wave_ports_num + n_nonwave)`` where the
     nonwave DoFs include all scalar (V) DoFs plus the non-port vector (A)
     DoFs.  Port A and V DoFs are replaced by modal DoFs.
+
+    *solver* selects the linear-solve policy; the p-multigrid levels pair the
+    scalar and vector orders and keep the port modal amplitudes at every
+    level.
     """
     k0, power = result.k0, result.power
     wpn, wpdofnum = wave_ports_num, wave_ports_dofnum
@@ -1179,8 +1208,19 @@ def _reduce_and_solve(
         return result
 
     full = _full_symmetric(reduced)
-    lu = scipy.sparse.linalg.splu(full.tocsc())
-    solution = lu.solve(result.B)
+    opts = solver
+    if opts is not None and result.order < 2:
+        opts = opts.direct()
+    levels = mixed_level_indices(
+        result.mesh,
+        result.order,
+        nonwave_ids,
+        scalar_offset=dofnum_s,
+        port_count=wpn,
+    )
+    solution, result.solver_stats = solve_linear_system(
+        full, result.B, levels=levels, is_spd=False, opts=opts
+    )
     result.reduced_solution = solution
     result.Sp = solution[:wpn, :]
     result.Sol = _extract_solution_full(result, solution)

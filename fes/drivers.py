@@ -463,6 +463,7 @@ def run_em_av_fd(plan: api.RunPlan, log=None) -> SolverResult:
     """
     options = plan.options
     result = _new_result(plan)
+    solver_opts = SolverOptions.from_options(options, spd=False)
 
     t_mesh = time.perf_counter()
     mesh = _mesh_for_plan(plan)
@@ -489,6 +490,7 @@ def run_em_av_fd(plan: api.RunPlan, log=None) -> SolverResult:
             eig_tol=options.eig_tol,
             shift=options.shift or None,
             n_modes=options.n_modes or None,
+            solver=solver_opts,
         )
         result.systems.append(system)
         if log is not None:

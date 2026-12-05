@@ -11,6 +11,10 @@ Level orders
 ------------
 * H(curl), ``kind="vector"``: ``[1]``, ``[2, 1]``, ``[3, 2, 1]``, ``[4, 2, 1]``.
 * H1, ``kind="scalar"``: ``[1]``, ``[2, 1]``, ``[3, 2, 1]``, ``[4]``.
+* Mixed H(grad) x H(curl) (``em_av_fd``): the two chains are paired
+  positionally, padding the shorter chain with its coarsest order, giving
+  ``[(1, 1)]``, ``[(2, 2), (1, 1)]``, ``[(3, 3), (2, 2), (1, 1)]`` and
+  ``[(4, 4), (4, 2), (4, 1)]``.
 
 H(curl) order 4 is nested with order 2 but not with order 3, because the
 reference renumbers the cubic edge/face block; the level chain skips 3.  The
@@ -44,6 +48,8 @@ __all__ = [
     "default_level_orders",
     "direct_solve",
     "jacobi_preconditioner",
+    "mixed_level_indices",
+    "mixed_level_orders",
     "nested_level_indices",
     "solve_cg",
     "solve_gmres",
@@ -67,6 +73,25 @@ def default_level_orders(order: int, kind: str = "vector") -> List[int]:
     else:
         raise ValueError(f"kind must be 'vector' or 'scalar'; got {kind!r}")
     return list(table.get(order, [order]))
+
+
+def mixed_level_orders(order: int) -> List[Tuple[int, int]]:
+    """Paired ``(scalar, vector)`` level orders, finest first.
+
+    The mixed A-V space carries both an H(grad) block and an H(curl) block,
+    so a coarse level pairs one scalar order with one vector order.  Pairing is
+    positional along the two reference chains; when one chain is shorter it is
+    padded with its own coarsest order.  This keeps the scalar block at order 4
+    (its cardinal basis has no p-levels) while the vector block descends
+    ``4 -> 2 -> 1``: ``[(4, 4), (4, 2), (4, 1)]``.
+    """
+    scalar = default_level_orders(order, "scalar")
+    vector = default_level_orders(order, "vector")
+    if len(scalar) < len(vector):
+        scalar = scalar + [scalar[-1]] * (len(vector) - len(scalar))
+    elif len(vector) < len(scalar):
+        vector = vector + [vector[-1]] * (len(scalar) - len(vector))
+    return list(zip(scalar, vector))
 
 
 def _dof_count(mesh, order: int, kind: str) -> int:
@@ -123,6 +148,78 @@ def nested_level_indices(
     for count in counts:
         interior = int(np.searchsorted(indices, count, side="left"))
         positions.append(np.concatenate([modal, port_count + np.arange(interior)]))
+
+    expected = port_count + indices.size
+    if positions and positions[0].size != expected:
+        raise ValueError(
+            "the finest level does not cover every unknown: got "
+            f"{positions[0].size}, expected {expected}"
+        )
+    return positions
+
+
+def mixed_level_indices(
+    mesh,
+    order: int,
+    system_indices: np.ndarray,
+    *,
+    scalar_offset: int,
+    port_count: int = 0,
+    level_orders: Optional[Sequence[Tuple[int, int]]] = None,
+) -> List[np.ndarray]:
+    """Positions of every paired scalar/vector p-level in the unknown vector.
+
+    The combined A-V numbering is ``[scalar DOFs; vector DOFs]``: global ids
+    below *scalar_offset* belong to the H(grad) block, the rest to the H(curl)
+    block.  As in :func:`nested_level_indices`, the unknown vector is
+    ``[port modal DOFs; system_indices]``, with *system_indices* strictly
+    increasing so each block's coarse set is a prefix of its fine set.
+
+    Each level pairs one scalar order with one vector order
+    (:func:`mixed_level_orders`) and keeps the system indices below the two
+    corresponding block DOF counts; the port modal amplitudes are kept at
+    every level.  Returns one position array per level, finest first.  The
+    finest array is ``arange(port_count + len(system_indices))``.
+    """
+    indices = np.asarray(system_indices, dtype=np.int64).ravel()
+    if indices.size > 1 and not np.all(np.diff(indices) > 0):
+        raise ValueError("system_indices must be strictly increasing")
+    scalar_offset = int(scalar_offset)
+    if scalar_offset <= 0:
+        raise ValueError("scalar_offset must be positive")
+    port_count = int(port_count)
+    if port_count < 0:
+        raise ValueError("port_count must be non-negative")
+
+    split = int(np.searchsorted(indices, scalar_offset, side="left"))
+    scalar_ids = indices[:split]
+    vector_ids = indices[split:] - scalar_offset
+
+    if level_orders is None:
+        pairs = mixed_level_orders(order)
+    else:
+        pairs = [(int(p_s), int(p_v)) for p_s, p_v in level_orders]
+    if not pairs:
+        raise ValueError("at least one level order pair is required")
+
+    modal = np.arange(port_count, dtype=np.int64)
+    positions: List[np.ndarray] = []
+    for scalar_order, vector_order in pairs:
+        scalar_count = int(scalar_dof_count(mesh, scalar_order))
+        vector_count = int(vector_dof_count(mesh, vector_order))
+        n_scalar = int(np.searchsorted(scalar_ids, scalar_count, side="left"))
+        n_vector = int(np.searchsorted(vector_ids, vector_count, side="left"))
+        level = np.concatenate(
+            [
+                modal,
+                port_count + np.arange(n_scalar, dtype=np.int64),
+                port_count + split + np.arange(n_vector, dtype=np.int64),
+            ]
+        )
+        if positions and level.size >= positions[-1].size:
+            # Coarse levels must strictly shrink; drop duplicate/empty levels.
+            continue
+        positions.append(level)
 
     expected = port_count + indices.size
     if positions and positions[0].size != expected:

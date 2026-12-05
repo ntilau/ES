@@ -34,6 +34,8 @@ from fes.core.multigrid import (
     default_level_orders,
     direct_solve,
     jacobi_preconditioner,
+    mixed_level_indices,
+    mixed_level_orders,
     nested_level_indices,
     solve_cg,
     solve_gmres,
@@ -248,6 +250,99 @@ def test_nested_level_indices_rejects_unsorted() -> None:
     mesh = _square_mesh()
     with pytest.raises(ValueError, match="strictly increasing"):
         nested_level_indices(mesh, 1, np.array([2, 1, 0]), kind="scalar")
+
+
+def test_mixed_level_orders() -> None:
+    assert mixed_level_orders(1) == [(1, 1)]
+    assert mixed_level_orders(2) == [(2, 2), (1, 1)]
+    assert mixed_level_orders(3) == [(3, 3), (2, 2), (1, 1)]
+    # Scalar order 4 has no p-levels, so the scalar block stays at 4.
+    assert mixed_level_orders(4) == [(4, 4), (4, 2), (4, 1)]
+
+
+def test_mixed_level_indices_pair_the_scalar_and_vector_blocks() -> None:
+    mesh = _tet_pair()
+    scalar_fine = scalar_dof_count(mesh, 2)
+    scalar_coarse = scalar_dof_count(mesh, 1)
+    vector_coarse = vector_dof_count(mesh, 1)
+    indices = np.arange(
+        scalar_fine + vector_dof_count(mesh, 2), dtype=np.int64
+    )
+
+    levels = mixed_level_indices(mesh, 2, indices, scalar_offset=scalar_fine)
+
+    assert [level.size for level in levels] == [indices.size,
+                                                scalar_coarse + vector_coarse]
+    np.testing.assert_array_equal(levels[0], np.arange(indices.size))
+    np.testing.assert_array_equal(
+        levels[1], np.concatenate(
+            [np.arange(scalar_coarse),
+             scalar_fine + np.arange(vector_coarse)]
+        )
+    )
+
+
+def test_mixed_level_indices_keep_ports_and_nonwave_subset() -> None:
+    mesh = _tet_pair()
+    scalar_fine = scalar_dof_count(mesh, 2)
+    # Drop the last scalar and last vector DOF (stand in for port DOFs).
+    nonwave = np.concatenate(
+        [
+            np.arange(scalar_fine - 1),
+            scalar_fine + np.arange(vector_dof_count(mesh, 2) - 1),
+        ]
+    ).astype(np.int64)
+    n_scalar = nonwave.size - (vector_dof_count(mesh, 2) - 1)
+
+    levels = mixed_level_indices(
+        mesh, 2, nonwave, scalar_offset=scalar_fine, port_count=2
+    )
+
+    np.testing.assert_array_equal(levels[0], np.arange(2 + nonwave.size))
+    coarse = levels[1]
+    np.testing.assert_array_equal(coarse[:2], [0, 1])
+    np.testing.assert_array_equal(
+        coarse[2:2 + scalar_dof_count(mesh, 1)], 2 + np.arange(scalar_dof_count(mesh, 1))
+    )
+    base = 2 + scalar_dof_count(mesh, 1)
+    np.testing.assert_array_equal(
+        coarse[base:], 2 + n_scalar + np.arange(vector_dof_count(mesh, 1))
+    )
+
+
+def test_mixed_level_indices_scalar_stays_fine_at_order_four() -> None:
+    mesh = _tet_pair()
+    scalar_fine = scalar_dof_count(mesh, 4)
+    vector_fine = vector_dof_count(mesh, 4)
+    indices = np.arange(scalar_fine + vector_fine, dtype=np.int64)
+
+    levels = mixed_level_indices(mesh, 4, indices, scalar_offset=scalar_fine)
+
+    assert [level.size for level in levels] == [
+        scalar_fine + vector_fine,
+        scalar_fine + vector_dof_count(mesh, 2),
+        scalar_fine + vector_dof_count(mesh, 1),
+    ]
+    # The scalar block is intact at every level; only the vector block shrinks.
+    np.testing.assert_array_equal(levels[1][:scalar_fine], np.arange(scalar_fine))
+    np.testing.assert_array_equal(levels[2][:scalar_fine], np.arange(scalar_fine))
+
+
+def test_mixed_level_indices_validate() -> None:
+    mesh = _tet_pair()
+    with pytest.raises(ValueError, match="strictly increasing"):
+        mixed_level_indices(mesh, 1, np.array([2, 1, 0]), scalar_offset=3)
+    with pytest.raises(ValueError, match="scalar_offset"):
+        mixed_level_indices(mesh, 1, np.array([0, 1]), scalar_offset=0)
+    with pytest.raises(ValueError, match="port_count"):
+        mixed_level_indices(mesh, 1, np.array([0, 1]), scalar_offset=3,
+                            port_count=-1)
+    with pytest.raises(ValueError, match="does not cover"):
+        mixed_level_indices(mesh, 2, np.arange(20), scalar_offset=5,
+                            level_orders=[(1, 1)])
+    with pytest.raises(ValueError, match="at least one level"):
+        mixed_level_indices(mesh, 2, np.arange(10), scalar_offset=5,
+                            level_orders=[])
 
 
 def test_pmg_coarse_operator_is_submatrix() -> None:

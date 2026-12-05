@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from collections import Counter
+
 from fes.core.assemblers.em_av_fd import (
     _assemble_bulk,
     _collect_pec,
@@ -13,7 +15,9 @@ from fes.core.assemblers.em_av_fd import (
     _vector_dof_count_3d,
 )
 from fes.core.assemblers import assemble_em_av_fd, assemble_em_e_fd
-from fes.mesh.mesh3d import mesh3d_from_poly
+from fes.core.multigrid import SolverOptions
+from fes.mesh.mesh3d import Mesh3D, mesh3d_from_poly
+from fes.mesh.poly_header import Boundary, Solid
 
 
 # ── discrete gradient ───────────────────────────────────────────────────────
@@ -139,6 +143,95 @@ def test_assemble_em_av_fd_matrix_properties():
     # Diagonal should be mostly nonzero (stiffness + projector mass terms)
     diag = matrix.diagonal()
     assert np.count_nonzero(diag) > dofnum // 2
+
+
+# ── incident plane wave with p-multigrid ────────────────────────────────────
+
+
+def _box_mesh() -> Mesh3D:
+    """A WR90-sized box split into six tetrahedra.
+
+    The ``z = length`` face group carries the ``Radiation`` marker; every
+    other boundary face is ``PerfectE`` and the interior faces carry no
+    boundary condition.
+    """
+    a, b, length = 0.02286, 0.01016, 0.03
+    nodes = np.array(
+        [
+            [0.0, 0.0, 0.0], [a, 0.0, 0.0], [a, b, 0.0], [0.0, b, 0.0],
+            [0.0, 0.0, length], [a, 0.0, length], [a, b, length],
+            [0.0, b, length],
+        ]
+    )
+    tets = np.array(
+        [
+            [0, 1, 2, 6], [0, 2, 3, 6], [0, 4, 5, 6],
+            [0, 4, 5, 7], [0, 3, 7, 6], [0, 1, 5, 6],
+        ],
+        dtype=np.int64,
+    )
+    edge_keys = set()
+    face_counts: Counter = Counter()
+    for tet in tets:
+        for i in range(4):
+            for j in range(i + 1, 4):
+                edge_keys.add(tuple(sorted((int(tet[i]), int(tet[j])))))
+        for local in ((1, 2, 3), (0, 2, 3), (0, 1, 3), (0, 1, 2)):
+            face_counts[tuple(sorted(int(tet[i]) for i in local))] += 1
+    edges = np.array(sorted(edge_keys), dtype=np.int64)
+    faces = np.array(sorted(face_counts), dtype=np.int64)
+    labels = np.array(
+        [
+            1
+            if np.all(np.isclose(nodes[face, 2], length))
+            else (2 if face_counts[tuple(int(v) for v in face)] == 1 else 0)
+            for face in faces
+        ],
+        dtype=np.int64,
+    )
+    mesh = Mesh3D(
+        nodes=nodes,
+        tetras=tets,
+        tet_labels=np.ones(tets.shape[0], dtype=np.int64),
+        edges=edges,
+        edge_labels=np.zeros(edges.shape[0], dtype=np.int64),
+        faces=faces,
+        face_labels=labels,
+        materials={1: Solid(name="air", epsr=1.0, mur=1.0, label=1)},
+        boundaries=[
+            Boundary(name="PEC", label=2, type="PerfectE"),
+            Boundary(name="ABC", label=1, type="Radiation"),
+        ],
+        name="box",
+    )
+    mesh.build_topology()
+    return mesh
+
+
+def test_incident_wave_multigrid_matches_direct():
+    """Order 2 (two mixed levels) GMRES-MG reproduces the direct solve.
+
+    The box is PEC on five sides and radiation on the sixth; an obliquely
+    incident plane wave drives the full combined [V, A] system.
+    """
+    mesh = _box_mesh()
+    incidence = dict(
+        e_inc=(np.sqrt(3.0) / 2.0, 0.0, -0.5),
+        k_inc=(0.5, 0.0, np.sqrt(3.0) / 2.0),
+    )
+    direct = assemble_em_av_fd(mesh, 10e9, 2, **incidence)
+    options = SolverOptions(
+        method="gmres", preconditioner="mg", tol=1e-10, min_dof=0
+    )
+    mg = assemble_em_av_fd(mesh, 10e9, 2, solver=options, **incidence)
+
+    assert direct.solver_stats["method"] == "direct"
+    assert mg.solver_stats["method"] == "gmres"
+    assert mg.solver_stats["preconditioner"] == "mg"
+    assert mg.solver_stats["converged"]
+    # Mixed levels: full [V, A] system then the lowest scalar/vector pair.
+    assert mg.solver_stats["levels"] == [106, 28]
+    np.testing.assert_allclose(mg.Sol, direct.Sol, rtol=1e-8, atol=1e-12)
 
 
 # ── waveport S-parameters ────────────────────────────────────────────────────
