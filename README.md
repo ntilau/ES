@@ -159,7 +159,10 @@ every input tried, so there is no reference result to compare against.
 | `+einc Ex,Ey,Ez,kx,ky,kz` | — | Incident plane wave, single-token spelling |
 | | **Solver** | |
 | `+direct` | default | Sparse direct solver |
-| `+gmres tol [restart]` | — | Iterative solver spelling (parsed; direct solve is used) |
+| `+gmres tol [restart]` | — | GMRES iterative solve (Jacobi-preconditioned) |
+| `+mg` | off | p-multigrid-preconditioned iterative solve |
+| `+mg_damping D`, `+mg_sweeps N` | 0.4, 2 | Jacobi factor (capped by `1/rho`) and sweeps |
+| `+mg_min_dof N` | 5000 | Smaller systems stay on the direct solver |
 | | **Not ported** | |
 | `+dd N`, `+nl ...` | — | Parsed, but the formulations are not ported |
 
@@ -189,6 +192,7 @@ fes/
 │   ├── assemblers/   # em_e_fd, em_ez_fd, em_e_tl_eig, em_e_eig_tl, em_e_qs
 │   ├── shape.py, shape3d.py, quadrature.py, element_matrix.py, dof.py
 │   │                 # reference kernels
+│   ├── multigrid.py  # p-multigrid V-cycle, GMRES/CG, SuperLU fallback
 │   ├── options.py    # legacy and documented argv parsers
 ├── mesh/             # .poly I/O, Triangle/TetGen backends, topology, caches
 ├── post/             # mesh, field and radiation VTK writers

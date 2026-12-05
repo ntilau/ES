@@ -71,6 +71,7 @@ from ..element_matrix import (
     einc_face_vector,
     element_matrices_face,
 )
+from ..multigrid import SolverOptions, nested_level_indices, solve_linear_system
 from .port_pencil import (
     _DBL_MIN,
     _GAMMA_TOL,
@@ -154,6 +155,8 @@ class FDSystem:
     reduced_solution: Optional[np.ndarray] = None
     Sp: Optional[np.ndarray] = None
     S: Optional[np.ndarray] = None
+    #: Solver diagnostics (method, iterations, residual, levels, ...).
+    solver_stats: Dict[str, object] = field(default_factory=dict)
 
     @property
     def port_shift(self) -> np.ndarray:
@@ -594,6 +597,7 @@ def assemble_em_e_fd(
     e_inc: Optional[Sequence[float]] = None,
     k_inc: Optional[Sequence[float]] = None,
     eig_tol: float = 0.0,
+    solver: Optional[SolverOptions] = None,
     log=None,
 ) -> FDSystem:
     """Assemble and (by default) solve the 3D H(curl) curl-curl system.
@@ -719,12 +723,13 @@ def assemble_em_e_fd(
     if wave_ports_num > 0:
         return _reduce_and_solve(
             result, matrix, wave_ports_num, wave_ports_dofnum, dirdofv,
-            nonwave_ids, solve=solve, log=log, t_assembly=t_assembly,
+            nonwave_ids, solve=solve, solver=solver, log=log,
+            t_assembly=t_assembly,
         )
     if e_inc is not None and k_inc is not None:
         return _incident_solve(
             result, matrix, dirdofv, e_inc, k_inc, solve=solve,
-            log=log, t_assembly=t_assembly,
+            solver=solver, log=log, t_assembly=t_assembly,
         )
     # With neither ports nor an incident wave ``B`` stays empty and the
     # reference throws before the solver runs.
@@ -739,6 +744,7 @@ def _incident_solve(
     k_inc: Sequence[float],
     *,
     solve: bool,
+    solver: Optional[SolverOptions] = None,
     log=None,
     t_assembly: float = 0.0,
 ) -> FDSystem:
@@ -796,8 +802,16 @@ def _incident_solve(
     if log is not None:
         log.solver_begin(max(1.0, full.data.nbytes * 3.0 / (1024.0 * 1024.0)))
         t_factor = time.perf_counter()
-    lu = scipy.sparse.linalg.splu(full.tocsc())
-    result.Sol = lu.solve(rhs)
+    opts = solver
+    if opts is not None and result.order < 2:
+        opts = opts.direct()
+    levels = nested_level_indices(
+        mesh, result.order, np.arange(result.dofnum, dtype=np.int64),
+        kind="vector",
+    )
+    result.Sol, result.solver_stats = solve_linear_system(
+        full, rhs, levels=levels, is_spd=False, opts=opts,
+    )
     if log is not None:
         log.solver_factor_solve(time.perf_counter() - t_factor)
         log.solver_total(time.perf_counter() - t_solver)
@@ -813,6 +827,7 @@ def _reduce_and_solve(
     nonwave_ids: np.ndarray,
     *,
     solve: bool,
+    solver: Optional[SolverOptions] = None,
     log=None,
     t_assembly: float = 0.0,
 ) -> FDSystem:
@@ -951,8 +966,16 @@ def _reduce_and_solve(
     if log is not None:
         log.solver_begin(max(1.0, full.data.nbytes * 3.0 / (1024.0 * 1024.0)))
         t_factor = time.perf_counter()
-    lu = scipy.sparse.linalg.splu(full.tocsc())
-    solution = lu.solve(result.B)
+    opts = solver
+    if opts is not None and result.order < 2:
+        opts = opts.direct()
+    levels = nested_level_indices(
+        result.mesh, result.order, nonwave_ids,
+        kind="vector", port_count=int(wpn),
+    )
+    solution, result.solver_stats = solve_linear_system(
+        full, result.B, levels=levels, is_spd=False, opts=opts,
+    )
     if log is not None:
         log.solver_factor_solve(time.perf_counter() - t_factor)
         log.solver_total(time.perf_counter() - t_solver)

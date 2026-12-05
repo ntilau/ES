@@ -61,6 +61,51 @@ is the sparse complex factorization plus one right-hand-side solve.
 Assembly share of the Python total: 99% (p=1), 88% (p=2), 76% (p=3), 65%
 (p=4). The solve share grows correspondingly: 1%, 12%, 24%, 35%.
 
+## p-multigrid iterative solve
+
+Measured 2026-12-04 on the same machine.
+
+The default solve remains the direct sparse LU. `+mg` selects a
+p-multigrid-preconditioned GMRES solve (CG for the SPD electrostatics system);
+the direct path is still used below `+mg_min_dof` and as the fallback when the
+iterative solve fails. `tools/bench_multigrid.py` reproduces the table.
+
+The hierarchy is **algebraic in p**, not geometric. The H(curl) bases are
+hierarchical and the global numbering puts the lower-order functions first, so
+the order-`p` operator's leading block is the order-`p-1` operator; the coarse
+operator is the principal submatrix and the transfer operator is injection.
+No mesh refinement or prolongation matrix is built. Verified level chains:
+
+- H(curl): `[2,1]`, `[3,2,1]`, `[4,2,1]`. Order 4 contains orders 1 and 2 but
+  not 3 (the cubic block is renumbered), so the chain skips 3.
+- H1: `[2,1]`, `[3,2,1]`; order 4 is the cardinal basis and gets no levels.
+
+The V-cycle smooths with damped Jacobi and factorises the coarsest operator
+with SuperLU. The Jacobi factor is capped per level at `1/ρ(D⁻¹A)`, estimated
+by 15 power iterations: `ρ ≈ 5.0` for the p=2/p=3 operators but `≈ 9.0` for
+p=4, where the default factor of 0.4 would exceed the stability limit `2/ρ`.
+
+| p | SYS DOF | levels | direct | MG | speedup | GMRES its | max abs dS |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 2 | 11,608 | 11,608 / 1,938 | 4.4 s | 2.3 s | 1.9× | 39 | 3.2e-9 |
+| 3 | 35,389 | 35,389 / 11,608 / 1,938 | 61.9 s | 12.1 s | 5.1× | 48 | 1.3e-9 |
+| 4 | 79,650 | 79,650 / 11,608 / 1,938 | 328.8 s | 170.2 s | 1.9× | 144 | 1.4e-8 |
+
+Times are solver-only (the assembly is identical for both columns); `max abs
+dS` compares the multigrid S-parameters with the SuperLU ones on the same
+system. The p=4 row uses `+mg_sweeps 4`; with the default two sweeps the
+iteration count rises to roughly 200. The p=4 hierarchy cannot use its order-3
+level, which is why its iteration count is much higher than at p=2/p=3. The
+p=4 S-parameter error (1.4e-8) is still at the level of the reference-code
+agreement itself (3.8e-8).
+
+Reproduce with:
+
+```bash
+python tools/bench_multigrid.py --orders 2 3 4 --sweeps 2 --json mg.json
+python tools/bench_multigrid.py --orders 4 --sweeps 4
+```
+
 ## Peak resident memory
 
 | p | Python | FES C++ | ratio |
@@ -83,6 +128,10 @@ Assembly share of the Python total: 99% (p=1), 88% (p=2), 76% (p=3), 65%
   FES C++ 6.0×, 6.3×, 3.2×. The solve alone scales 90.8×, 15.2×, 5.0× in Python
   versus 11.3×, 4.96×, 3.0× in FES C++; assembly scales 8.1×, 6.7×, 2.9× versus
   10.0×, 8.7×, 3.3×.
+- **The solve can be replaced by p-multigrid.** The opt-in `+mg` path reduces
+  the p=3 solve from 61.9 s to 12.1 s (5.1×) and the p=4 solve from 328.8 s to
+  170.2 s (1.9×), with S-parameters agreeing with the direct solve to 1.4e-8 or
+  better. Assembly, not the solve, is then the dominant cost.
 - **Correctness anchor.** WR90 S-parameters match FES C++ to max `|Δ|S||` of
   5.9e-8 (p=1), 1.1e-6 (p=2), 2.3e-8 (p=3) and 3.8e-8 (p=4, excluding the
   near-degenerate evanescent pairs, whose eigenvectors are basis-dependent).

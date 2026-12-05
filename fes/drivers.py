@@ -47,6 +47,7 @@ from .core.assemblers import (
     compute_waveguide_modes,
 )
 from .core.assemblers.em_ez_fd import extract_solution_full
+from .core.multigrid import SolverOptions
 from .mesh.mesh2d import mesh_from_poly
 from .mesh.mesh3d import mesh3d_from_poly
 from .post.field import write_field_vtk
@@ -299,6 +300,7 @@ def _solve_system(
         plan.options.p_ord,
         power=plan.options.power,
         solve=solve,
+        solver=SolverOptions.from_options(plan.options, spd=False),
     )
 
 
@@ -551,6 +553,7 @@ def run_em_e_fd(plan: api.RunPlan, log=None) -> SolverResult:
     """
     options = plan.options
     result = _new_result(plan)
+    solver_opts = SolverOptions.from_options(options, spd=False)
 
     t_mesh = time.perf_counter()
     mesh = _mesh_for_plan(plan)
@@ -574,6 +577,7 @@ def run_em_e_fd(plan: api.RunPlan, log=None) -> SolverResult:
             k_inc=options.k if options.einc else None,
             solve=not options.matlab,
             eig_tol=options.eig_tol,
+            solver=solver_opts,
             log=log,
         )
         result.systems.append(system)
@@ -945,6 +949,7 @@ def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
     """
     options = plan.options
     result = _new_result(plan)
+    solver_opts = SolverOptions.from_options(options, spd=True)
 
     t_mesh = time.perf_counter()
     if plan.model.dimension == 3:
@@ -971,6 +976,7 @@ def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
                 options.Vbnd,
                 freq=freq,
                 solve=not options.matlab,
+                solver=solver_opts,
             )
         else:
             system = assemble_em_e_qs(
@@ -979,6 +985,7 @@ def run_em_e_qs(plan: api.RunPlan, log=None) -> SolverResult:
                 options.Vbnd,
                 freq=freq,
                 solve=not options.matlab,
+                solver=solver_opts,
             )
         result.systems.append(system)
         if log is not None:

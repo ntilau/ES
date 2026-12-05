@@ -60,6 +60,11 @@ before touching it):
 - **Assemblers** (`fes/core/assemblers/`) plus reference kernels
   (`shape`, `shape3d`, `quadrature`, `element_matrix`, `dof`,
   `quadrature_tables3d`) and the mesh backends.
+- **Solvers** (`fes/core/multigrid.py`): direct SuperLU is the default;
+  `+gmres` selects Jacobi-preconditioned GMRES and `+mg` selects a
+  p-multigrid V-cycle on the nested p-levels, with direct fallback. The
+  coarse operators are leading principal submatrices (injection transfer);
+  no mesh hierarchy is built.
 
 **Formulation phases** (`fes/api.py` FORMULATION_PHASE):
 `em_ez_fd`=2, `em_e_fd`=6, `em_e_eig_tl`=7, `em_e_tl_eig`=7,

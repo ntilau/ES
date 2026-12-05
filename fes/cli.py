@@ -132,7 +132,12 @@ Common flags:
   +poly_cmd CMD        mesher switches (default: qAfeeQ for TetGen)
   +volt BND V          voltage on a PerfectE boundary (repeatable)
   +direct              direct sparse solver (default)
-  +gmres TOL [RESTART]  iterative solver
+  +gmres TOL [RESTART]  iterative solver (Jacobi-preconditioned)
+  +mg                  p-multigrid-preconditioned iterative solve
+  +mg_damping D        damped-Jacobi factor, capped at 1/rho(D^-1 A)
+                       per level (default 0.4)
+  +mg_sweeps N         pre/post smoothing sweeps per level (default 2)
+  +mg_min_dof N        systems below N unknowns stay direct (default 5000)
   +dd N                domain decomposition into N subdomains
   +nl H MAT KERR RELAX Kerr nonlinear harmonic balance
   +n_modes N           number of eigenmodes to compute (eigen)
@@ -253,10 +258,19 @@ def _print_plan(plan: RunPlan) -> None:
         print(f"frequencies: {len(freqs)} points, {freqs[0]:.6g} .. {freqs[-1]:.6g} Hz")
     else:
         print(f"frequency:  {opts.freq:.6g} Hz")
-    print(f"solver:     {opts.solver}")
-    if opts.solver == "gmres":
+    solver = opts.solver
+    if opts.mg and solver == "direct":
+        solver = "gmres (p-multigrid)"
+    print(f"solver:     {solver}")
+    if opts.solver == "gmres" or opts.mg:
         restart = f", restart {opts.gmres_restart}" if opts.gmres_restart else ""
-        print(f"gmres:      tol {opts.toll:g}{restart}")
+        tol = opts.toll if opts.toll > 0 else 1e-8
+        print(f"gmres:      tol {tol:g}{restart}")
+    if opts.mg:
+        print(
+            f"multigrid:  damping {opts.mg_damping:g}, sweeps {opts.mg_sweeps}, "
+            f"min dof {opts.mg_min_dof}"
+        )
     print(f"order:      p={opts.p_ord}, h={opts.h_ord}")
     if opts.n_dd:
         print(f"dd:         {opts.n_dd} subdomains ({opts.dd_preconditioner})")

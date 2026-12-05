@@ -3,7 +3,7 @@
 ## Status summary
 
 **Branch:** `main`
-**Test suite:** 598 passed, 0 failed
+**Test suite:** 622 passed, 0 failed
 **Ruff:** clean on all files
 
 ## Completed phases
@@ -85,31 +85,98 @@ problem yet) and an RT1×P1 mixed-Poisson variant.
 
 **Effort:** hard — new function space, orientation bookkeeping, and a driver.
 
-### 2. Multigrid preconditioner
+### 2. p-multigrid preconditioner (implemented)
 
 **Goal:** replace/augment the direct SuperLU solve for large systems with a
 multigrid-preconditioned iterative solve, to close the factor+solve gap documented in
-`docs/performance_python_vs_cpp.md` (≈97× slower than the compiled reference at p=4,
-35% of runtime).
+`docs/performance_python_vs_cpp.md` (≈97× slower than the reference implementation at
+p=4, 35% of the Python runtime).
 
-**Implementation steps:**
+**Status:** implemented in `fes/core/multigrid.py` and integrated into the H(curl)
+(`em_e_fd`), 2D scalar (`em_ez_fd`) and electrostatic (`em_e_qs`) solves. Direct
+SuperLU remains the default; the iterative path is opt-in with `+mg`.
 
-- **Hierarchy** — build a geometric mesh hierarchy (coarse→fine) by uniform refinement of
-  the TetGen/Triangle output, storing node→node, edge→edge, and face→face prolongation
-  maps per level. If a mesh hierarchy proves impractical, fall back to an algebraic
-  multigrid path behind the same interface.
-- **Transfer operators** — assemble prolongation `P` and restriction `R = Pᵀ` for the
-  H(curl) edge space, reusing the edge DOF maps in `fes/core/dof.py`.
-- **Smoother + V-cycle** — implement damped-Jacobi/Gauss-Seidel smoothing and a V-cycle in
-  a new `fes/core/multigrid.py`, with a direct solve on the coarsest level.
-- **Solve integration** — in the reduced-system solve path (`fes/core/assemblers/*` and/or
-  `fes/drivers.py`), select GMRES/CG with the multigrid preconditioner above a size
-  threshold, keeping SuperLU as the default for small systems and as a fallback.
-- **Tests** — (a) an MG-preconditioned solve reproduces the direct solution on WR90 at
-  p=1..3 within tolerance; (b) iteration count stays bounded as DOF grow; (c) a timing
-  comparison recorded in `docs/performance_python_vs_cpp.md`.
+**Design — nested p-levels, no geometric hierarchy.** The bases are hierarchical and
+the global numbering keeps the lower-order functions in the leading DOFs, so
+`V_p ⊂ V_p'` appears as a leading block: `A_c = A[I_c, I_c]` is exactly the Galerkin
+coarse operator for the injection transfer `P = I` and restriction `R = Pᵀ`. No mesh
+refinement, node/edge/face maps or prolongation matrix are needed. The DOF counts
+whose prefixes the levels use are:
 
-**Effort:** hard — transfer operators, smoothing, and solver wiring.
+- H(curl): `n_1 = n_edges`, `n_2 = 2(n_edges + n_faces)`,
+  `n_3 = 3(n_edges + n_tetras) + 6 n_faces`,
+  `n_4 = 4 n_edges + 12 n_faces + 12 n_tetras`.
+- H1: `n_1 = n_nodes`, `n_2 = n_nodes + n_edges`,
+  `n_3 = n_nodes + 2 n_edges + n_faces`,
+  `n_4 = n_nodes + 3 n_edges + 3 n_faces + n_tetras`.
+
+**Level-order constraint (verified numerically by leading-block equality).**
+
+- H(curl) order 1 ⊂ 2 ⊂ 3, and order 4 contains orders 2 and 1, but **not** order 3:
+  the cubic edge/face block is renumbered in the order-4 basis. The vector level
+  chains are therefore `[1]`, `[2,1]`, `[3,2,1]`, `[4,2,1]`.
+- H1 nests for orders 1 ⊂ 2 ⊂ 3; order 4 is the cardinal Lagrange basis, not a
+  hierarchical one, so scalar p=4 gets no p-levels and degrades to
+  Jacobi-preconditioned GMRES.
+- Reduced TFE systems are ordered `[port modal amplitudes; ascending non-wave DOFs]`.
+  A coarse interior set is therefore a prefix, and the port rows/columns are carried
+  identically at every level (`port_count` in `nested_level_indices`).
+
+**V-cycle and solver policy.**
+
+- `PMultigridPreconditioner` builds the recursive coarse operators
+  `A_l = A_{l-1}[child][:, child]`, smooths with damped Jacobi (`pre_sweeps` before
+  and `post_sweeps` after the coarse correction), factorises the coarsest operator
+  with SuperLU, and exposes a linear `apply(rhs[, x0])` / `LinearOperator`.
+- Damping is adaptive per level: the requested `mg_damping` is capped at
+  `1/ρ(D⁻¹A_l)`, estimated with 15 power iterations. This is required in practice:
+  `ρ ≈ 5.0` for p=2/p=3 but `≈ 9.0` for the p=4 hierarchical block, where a fixed
+  factor of 0.4 exceeds the stability limit `2/ρ` and the cycle stagnates.
+- Right-preconditioned GMRES for the indefinite H(curl) and TMz systems; CG for the
+  SPD electrostatic system. SuperLU remains the default, is used below
+  `mg_min_dof` (default 5000), and is the fallback when the iterative solve raises or
+  misses tolerance.
+- Multi-RHS systems are solved one column per SciPy call; any failed column drops the
+  whole block to the direct path so the output stays internally consistent.
+
+**Integration.** `fes/core/assemblers/em_e_fd.py` (reduced and incident paths),
+`em_ez_fd.py` and `em_e_qs.py` construct the level index arrays and call
+`solve_linear_system`; `FDSystem`, `TMzSystem` and `QSSystem` carry `solver_stats`.
+`fes/drivers.py` maps `Options` through `SolverOptions.from_options` (`spd=True` for
+electrostatics). CLI flags: `+mg`, `+mg_damping D`, `+mg_sweeps N`, `+mg_min_dof N`,
+and the existing `+gmres TOL [RESTART]` for tolerance/restart.
+
+**Measured on WR90 (10 GHz, one frequency).**
+
+| p | system DOF | levels | direct | multigrid | speedup | GMRES iterations | max abs dS |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 2 | 11,608 | 11,608 / 1,938 | 4.4 s | 2.3 s | 1.9× | 39 | 3.2e-9 |
+| 3 | 35,389 | 35,389 / 11,608 / 1,938 | 61.9 s | 12.1 s | 5.1× | 48 | 1.3e-9 |
+| 4 | 79,650 | 79,650 / 11,608 / 1,938 | 328.8 s | 170.2 s | 1.9× | 144 | 1.4e-8 |
+
+The p=4 solve used four smoothing sweeps per level (`+mg_sweeps 4`); the default two
+sweeps needs roughly 200 iterations at this order. The p=4 hierarchy loses the p=3
+level, which is why its iteration count is much higher than p=2/p=3.
+
+**Tests.** `tests/test_multigrid.py` (21 tests): level-order table; H(curl)/H1
+leading-block nesting including the p=4→3 exception; prefix and port level indexes;
+coarse operator equals the principal submatrix; V-cycle linearity, SPD symmetry and
+residual reduction; the adaptive damping cap; GMRES/CG versus SuperLU; direct default,
+below-threshold and fallback policy; MG→Jacobi degradation; `em_e_qs` 2D/3D;
+`em_ez_fd` on BilatFilter and WR90 p=2 multigrid-versus-direct. Option and
+CLI parsing is covered in `tests/test_options.py` and `tests/test_cli.py`.
+`tools/bench_multigrid.py` reproduces the timing table (`--json`, `--no-direct`).
+
+**Remaining follow-ups.**
+
+- `em_av_fd` integration (same H(curl) levels, separate assembly path).
+- `em_e_fd_dd` / `em_e_fd_nl`: mixed scalar/vector level maps.
+- Chebyshev or symmetric Gauss-Seidel smoothing (the natural fix for the p=4
+  iteration count).
+- Optional permutation of the cubic block so order 4 can use the order-3 coarse level.
+- h-multigrid as a complement, and preconditioner reuse across a frequency sweep.
+
+**Effort:** hard (implemented).
 
 ### 3. Lower-priority backlog
 
@@ -165,5 +232,6 @@ The RT0 and RT1 kernels and the mixed H(div)×H(grad) assembler are in place
 (`fes/core/shape_hdiv.py`, `fes/core/dof.py`, `fes/core/assemblers/hdiv.py`;
 `tests/test_hdiv.py`, `tests/test_hdiv_mixed.py`, `tests/test_hdiv_rt1.py`).
 Next: driver registration once a CLI data model for mixed Poisson is decided
-(then an optional RT1×P1 mixed variant), followed by item (2), the multigrid
-preconditioner, and then the lower-priority table above.
+(then an optional RT1×P1 mixed variant). Item (2), the p-multigrid
+preconditioner, is implemented — its follow-up list is in that section. After
+that, the lower-priority table above.

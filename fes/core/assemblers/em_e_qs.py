@@ -31,6 +31,7 @@ import scipy.sparse as sp
 import scipy.sparse.linalg
 
 from ..element_matrix import tetrahedron_jacobian
+from ..multigrid import SolverOptions, nested_level_indices, solve_linear_system
 from .errors import NullRightHandSideError
 from ..shape3d import shape_3d
 
@@ -59,6 +60,8 @@ class QSSystem:
     #: Electrostatics have no ports; kept so :class:`SolverResult` can report.
     n_modes: int = 0
     S: Optional[np.ndarray] = None
+    #: Solver diagnostics (method, iterations, residual, ...).
+    solver_stats: Dict[str, object] = field(default_factory=dict)
 
 
 def _bc_maps(boundaries) -> tuple:
@@ -190,6 +193,7 @@ def assemble_em_e_qs(
     *,
     freq: float = 0.0,
     solve: bool = True,
+    solver: Optional[SolverOptions] = None,
 ) -> QSSystem:
     """Assemble (and by default solve) the 2D electrostatic system.
 
@@ -268,9 +272,15 @@ def assemble_em_e_qs(
         raise NullRightHandSideError("Null Right Hand Side")
 
     phi = None
+    solver_stats: Dict[str, object] = {}
     if solve:
-        lu = scipy.sparse.linalg.splu(matrix.tocsc())
-        phi = lu.solve(b[:, 0])
+        levels = nested_level_indices(
+            mesh, 1, np.arange(dof, dtype=np.int64), kind="scalar"
+        )
+        solution, solver_stats = solve_linear_system(
+            matrix, b, levels=levels, is_spd=True, opts=solver
+        )
+        phi = solution[:, 0]
 
     return QSSystem(
         mesh=mesh,
@@ -282,6 +292,7 @@ def assemble_em_e_qs(
         dirichlet=dirichlet,
         phi=phi,
         voltages=voltages,
+        solver_stats=solver_stats,
     )
 
 
@@ -292,6 +303,7 @@ def assemble_em_e_qs_3d(
     *,
     freq: float = 0.0,
     solve: bool = True,
+    solver: Optional[SolverOptions] = None,
 ) -> QSSystem:
     """Assemble (and by default solve) the 3D electrostatic system.
 
@@ -372,9 +384,15 @@ def assemble_em_e_qs_3d(
         raise NullRightHandSideError("Null Right Hand Side")
 
     phi = None
+    solver_stats: Dict[str, object] = {}
     if solve:
-        lu = scipy.sparse.linalg.splu(matrix.tocsc())
-        phi = lu.solve(b[:, 0])
+        levels = nested_level_indices(
+            mesh, 1, np.arange(dof, dtype=np.int64), kind="scalar"
+        )
+        solution, solver_stats = solve_linear_system(
+            matrix, b, levels=levels, is_spd=True, opts=solver
+        )
+        phi = solution[:, 0]
 
     return QSSystem(
         mesh=mesh,
@@ -386,4 +404,5 @@ def assemble_em_e_qs_3d(
         dirichlet=dirichlet,
         phi=phi,
         voltages=voltages,
+        solver_stats=solver_stats,
     )

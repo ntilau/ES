@@ -61,6 +61,59 @@ def test_gmres_with_restart():
     assert options.gmres_restart == 30
 
 
+def test_multigrid_flags():
+    options = parse_argv(["WR90", "+mg"])
+    assert options.mg is True
+    assert options.mg_damping == 0.4
+    assert options.mg_sweeps == 2
+    assert options.mg_min_dof == 5000
+
+    options = parse_argv(["WR90", "-mg"])
+    assert options.mg is False
+
+
+def test_multigrid_tuning_flags():
+    options = parse_argv(
+        [
+            "WR90",
+            "+mg",
+            "+mg_damping",
+            "0.3",
+            "+mg_sweeps",
+            "4",
+            "+mg_smoother",
+            "jacobi",
+            "+mg_min_dof",
+            "100",
+        ]
+    )
+    assert options.mg is True
+    assert options.mg_damping == 0.3
+    assert options.mg_sweeps == 4
+    assert options.mg_smoother == "jacobi"
+    assert options.mg_min_dof == 100
+
+
+def test_solver_options_mapping():
+    from fes.core.multigrid import SolverOptions
+
+    direct = SolverOptions.from_options(parse_argv(["WR90"]))
+    assert direct.method == "direct"
+    assert direct.preconditioner == "none"
+
+    options = parse_argv(["WR90", "+mg", "+gmres", "1e-10", "40"])
+    mapped = SolverOptions.from_options(options)
+    assert mapped.method == "gmres"
+    assert mapped.preconditioner == "mg"
+    assert mapped.tol == 1e-10
+    assert mapped.restart == 40
+    assert mapped.damping == 0.4
+
+    spd = SolverOptions.from_options(options, spd=True)
+    assert spd.method == "cg"
+    assert spd.preconditioner == "mg"
+
+
 def test_nonlinear_parameters():
     options = parse_argv(["WR90", "+nl", "3", "Kerr", "1e-10", "0.5"])
     assert options.nl is True

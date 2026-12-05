@@ -169,6 +169,14 @@ class Options:
     sgl: bool = False
     quiet: bool = False
     gmres_restart: int = 0
+    #: p-multigrid-preconditioned iterative solve (``+mg``).
+    mg: bool = False
+    #: Damped-Jacobi factor and pre/post sweeps per level.
+    mg_damping: float = 0.4
+    mg_sweeps: int = 2
+    mg_smoother: str = "jacobi"
+    #: Systems smaller than this stay on the direct solver.
+    mg_min_dof: int = 5000
     n_modes: int = 0
     nl_mtrl_name: str = ""
     kerr: float = 0.0
@@ -314,6 +322,16 @@ def _apply_legacy(opt: Options) -> None:
 
     if ov("solver"):
         opt.solver = normalize_solver(get_s("solver"))
+    if ov("mg"):
+        opt.mg = get_b("mg")
+    if ov("mg_damping"):
+        opt.mg_damping = get_d("mg_damping")
+    if ov("mg_smoother"):
+        opt.mg_smoother = get_s("mg_smoother")
+    if ov("mg_sweeps"):
+        opt.mg_sweeps = get_i("mg_sweeps")
+    if ov("mg_min_dof"):
+        opt.mg_min_dof = get_i("mg_min_dof")
     if ov("formula"):
         opt.assembly = normalize_assembly(get_s("formula"))
         opt.formula_explicit = True
@@ -561,6 +579,11 @@ def parse_argv(argv: Sequence[str], legacy: bool = False) -> Options:
             continue
         if token == "+direct":
             opt.solver = "direct"
+            index += 1
+            continue
+        if token in ("+mg", "-mg"):
+            opt.mg = token == "+mg"
+            opt.cli_override["mg"] = "1" if opt.mg else "0"
             index += 1
             continue
         if token in ("+gs", "+jc"):

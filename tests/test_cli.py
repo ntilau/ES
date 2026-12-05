@@ -17,6 +17,8 @@ def test_help(capsys):
     text = capsys.readouterr().out
     assert "fes run <project>" in text
     assert "+gmres" in text
+    assert "+mg" in text
+    assert "+mg_damping" in text
 
 
 def test_models(capsys):

@@ -53,6 +53,7 @@ import scipy.sparse.linalg
 from ...constants import C0, PI, Z0
 from ..dof import scalar_dof_count, scalar_dof_map
 from ..element_matrix import triangle_jacobian
+from ..multigrid import SolverOptions, nested_level_indices, solve_linear_system
 from ..quadrature import quadrature_2d
 from ..shape import shape_2d
 
@@ -153,6 +154,8 @@ class TMzSystem:
     )
     #: The ``+pow`` value, needed by :func:`extract_solution_full`.
     power: float = 1.0
+    #: Solver diagnostics (method, iterations, residual, levels, ...).
+    solver_stats: Dict[str, object] = field(default_factory=dict)
 
 
 def extract_solution_full(system: TMzSystem) -> np.ndarray:
@@ -454,6 +457,7 @@ def assemble_em_ez_fd(
     power: float = 1.0,
     legacy_edge_connectivity: bool = False,
     solve: bool = True,
+    solver: Optional[SolverOptions] = None,
 ) -> TMzSystem:
     """Assemble and (by default) solve the 2D TMz system.
 
@@ -632,8 +636,13 @@ def assemble_em_ez_fd(
     )
 
     if solve:
-        lu = scipy.sparse.linalg.splu(system.tocsc())
-        solution = lu.solve(rhs)
+        levels = nested_level_indices(
+            mesh, order, np.asarray(n_none, dtype=np.int64),
+            kind="scalar", port_count=int(n_modes_used),
+        )
+        solution, result.solver_stats = solve_linear_system(
+            system, rhs, levels=levels, is_spd=False, opts=solver,
+        )
         result.X = solution
         sp_mat = solution[:n_modes_used, :]
         result.S = (sp_mat - np.eye(n_modes_used)) * np.sqrt(float(power))
