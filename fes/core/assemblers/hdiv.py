@@ -1,30 +1,33 @@
-"""Mixed Poisson (RT0 × P0) on triangular and tetrahedral meshes.
+"""Mixed H(div) x H(grad) Poisson on triangular and tetrahedral meshes.
 
-This module assembles the classic stable mixed pair for the Poisson problem on
-top of the H(div) kernels:
+This module assembles the two lowest stable Raviart-Thomas pairs for the mixed
+Poisson problem:
 
     u = grad p,
     (u, v) + (p, div v) = 0        for every v with v.n = 0 on the boundary,
-    (div u, q)          = (f, q)   for every piecewise-constant q,
+    (div u, q)          = (f, q)   for every scalar q,
 
 with the normal flux ``u.n`` prescribed on every boundary edge (2D) or face
-(3D).  ``u`` lives in the RT0 space (:mod:`fes.core.shape_hdiv`) and ``p`` in
-the discontinuous P0 space (one unknown per element).
+(3D):
+
+    * order 1: RT0 x P0 -- ``u`` in the lowest-order Raviart-Thomas space, ``p``
+      piecewise constant with one unknown per element.
+    * order 2: RT1 x P1 -- ``u`` in the next Raviart-Thomas space, ``p``
+      continuous and piecewise linear at the nodes.
 
 The global system is the symmetric saddle point
 
     [ M   B^T ] [u]   [ 0 ]
     [ B    0  ] [p] = [ f ]
 
-where ``M`` is the RT0 mass, ``B`` the divergence coupling, and the constant
+where ``M`` is the H(div) mass, ``B`` the divergence coupling, and the constant
 pressure mode is pinned by default (all boundary fluxes are prescribed, so
 ``p`` is determined only up to an additive constant).
 
 RT0 × P0 is the lowest-order member of the stable Raviart-Thomas family.
-Pairing RT0 with the P1 basis (:func:`fes.core.element_matrix.div_hdiv`) does
-not satisfy the LBB condition, because ``div RT0`` is only elementwise
-constant; :func:`fes.core.element_matrix.div_hdiv_p0` is the stable companion
-used here.
+RT1 × P1 is stable as well, since ``div RT1 = P1`` elementwise; pairing RT0
+with P1 (:func:`fes.core.element_matrix.div_hdiv`) is *not* LBB-stable because
+``div RT0`` is only elementwise constant.
 
 This is a general numerical utility.  It is not wired into the ``.poly`` CLI
 yet: the reference formulations have no mixed H(div) driver, and a CLI
@@ -40,8 +43,8 @@ import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg
 
-from ..dof import hdiv_dof_count, hdiv_dof_map
-from ..element_matrix import div_hdiv_p0, mass_hdiv
+from ..dof import hdiv_dof_count, hdiv_dof_map, scalar_dof_count, scalar_dof_map
+from ..element_matrix import div_hdiv, div_hdiv_p0, mass_hdiv
 from ..quadrature import quadrature_2d, quadrature_3d
 
 __all__ = [
@@ -62,19 +65,23 @@ Flux = Union[None, float, np.ndarray]
 class MixedPoissonSystem:
     """Everything the mixed-Poisson assembler produced.
 
-    ``boundary`` and ``free`` are the global RT0 DOF ids (the entity ids)
-    that were prescribed and left free.  ``mass`` and ``divergence`` are the
-    full-size global blocks; ``matrix`` and ``rhs`` are the *reduced* saddle
-    point system after eliminating the prescribed flux DOFs (and, when
+    ``boundary`` and ``free`` are the global H(div) DOF ids that were
+    prescribed and left free.  ``mass`` and ``divergence`` are the full-size
+    global blocks; ``matrix`` and ``rhs`` are the *reduced* saddle point
+    system after eliminating the prescribed flux DOFs (and, when
     ``pin_pressure`` was set, pinning the first pressure unknown to zero).
-    ``u`` is the full ``(n_hdiv,)`` flux vector and ``p`` the ``(n_cells,)``
-    piecewise-constant pressure; both are ``None`` when ``solve=False``.
+    ``u`` is the full ``(n_hdiv,)`` flux vector and ``p`` the
+    ``(n_pressure,)`` pressure vector -- piecewise constant per cell for
+    order 1, nodal P1 for order 2; both are ``None`` when ``solve=False``.
+    ``n_pressure`` is the number of pressure unknowns (``n_cells`` for order
+    1, ``n_nodes`` for order 2).
     """
 
     mesh: object
     order: int
     n_hdiv: int
     n_cells: int
+    n_pressure: int
     boundary: np.ndarray
     free: np.ndarray
     mass: sp.csr_matrix
@@ -211,7 +218,7 @@ def assemble_mixed_poisson(
     solve: bool = True,
     pin_pressure: bool = True,
 ) -> MixedPoissonSystem:
-    """Assemble (and by default solve) the RT0×P0 mixed Poisson system.
+    """Assemble (and by default solve) the mixed Poisson system.
 
     Parameters
     ----------
@@ -221,13 +228,17 @@ def assemble_mixed_poisson(
         The right-hand side ``f`` in ``div u = f``: a constant, one value per
         element, or a function of the physical coordinates.
     flux : None, float, ndarray, optional
-        Prescribed normal flux ``u.n`` on the boundary.  ``None`` means a
-        homogeneous boundary; a scalar or one value per boundary DOF is
-        broadcast.  A full ``(n_hdiv,)`` vector is also accepted (its interior
-        entries are ignored).  Flux data must be consistent with *source*:
-        the total source ``int f`` equals the total boundary flux.
+        Prescribed normal flux ``u.n`` on the boundary, given as values of the
+        H(div) boundary DOFs (one per edge for RT0, all moments of every
+        boundary edge/face for RT1).  ``None`` means a homogeneous boundary;
+        a scalar or one value per boundary DOF is broadcast.  A full
+        ``(n_hdiv,)`` vector is also accepted (its interior entries are
+        ignored).  Flux data must be consistent with *source*: the total
+        source ``int f`` equals the total boundary flux.
     order : int
-        RT0 only; any value other than 1 raises :class:`ValueError`.
+        ``1`` for the RT0×P0 pair (piecewise-constant pressure) or ``2`` for
+        the RT1×P1 pair (nodal, piecewise-linear pressure).  Any other value
+        raises :class:`ValueError`.
     solve : bool
         When ``False`` only the matrices and right-hand side are built.
     pin_pressure : bool
@@ -241,8 +252,11 @@ def assemble_mixed_poisson(
     MixedPoissonSystem
     """
     order = int(order)
-    if order != 1:
-        raise ValueError("the mixed RT0×P0 system is implemented for order 1")
+    if order not in (1, 2):
+        raise ValueError(
+            "only RT0 x P0 (order 1) and RT1 x P1 (order 2) are implemented; "
+            f"got order {order}"
+        )
 
     dim = _dimension(mesh)
     if dim == 3:
@@ -257,28 +271,84 @@ def assemble_mixed_poisson(
     geo, det, volumes = _geometry(mesh)
     source_terms = _source_terms(source, geo, det, volumes, dim)
     n_hdiv = int(hdiv_dof_count(mesh, order))
+    n_pressure = n_cells if order == 1 else int(scalar_dof_count(mesh, 1))
 
-    boundary = hdiv_boundary_dofs(mesh)
+    # Boundary DOFs: entity ids for RT0; all moments of boundary entities for RT1.
+    entities = hdiv_boundary_dofs(mesh)
+    moment_count = 2 if dim == 2 else 3
+    if order == 1:
+        boundary = entities
+    else:
+        boundary = np.sort(
+            np.concatenate(
+                [moment_count * entities + m for m in range(moment_count)]
+            )
+        )
     is_boundary = np.zeros(n_hdiv, dtype=bool)
     is_boundary[boundary] = True
     free = np.flatnonzero(~is_boundary).astype(np.int64)
     prescribed = _boundary_flux(flux, n_hdiv, boundary)
 
+    # P1 pressure source terms are evaluated element by element on the same
+    # rules the mass/divergence kernels use.
+    points, weights = (
+        quadrature_2d(3) if dim == 2 else quadrature_3d(3)
+    )
+    lam = np.column_stack([1.0 - points.sum(axis=1), points])
+
     mass_rows, mass_cols, mass_vals = [], [], []
     div_rows, div_cols, div_vals = [], [], []
+    rhs_p = np.zeros(n_pressure, dtype=float)
     for cell in range(n_cells):
         dof = hdiv_dof_map(mesh, order, cell)
         ids = np.asarray(dof.ids, dtype=np.int64)
         n_local = ids.size
-        local_mass = mass_hdiv(order, geo[cell], dof.signs)
-        local_div = div_hdiv_p0(order, geo[cell], dof.signs)[0]
+
+        if order == 1:
+            local_mass = mass_hdiv(1, geo[cell], dof.signs)
+            local_div = div_hdiv_p0(1, geo[cell], dof.signs)[0]
+            press = np.array([cell], dtype=np.int64)
+            rhs_p[cell] += source_terms[cell]
+        else:
+            transform = np.asarray(dof.transform, dtype=float)
+            local_mass = (
+                transform.T @ mass_hdiv(2, geo[cell], None) @ transform
+            )
+            # Local divergence D_loc[i, a] = int div N_i lambda_a; with local
+            # coefficients d = transform @ c, the row for pressure dof a is
+            # (D_loc.T @ transform).T, i.e. rows = pressure dofs.
+            local_div = div_hdiv(2, geo[cell], None).T @ transform
+            press = scalar_dof_map(mesh, 1, cell)
+            if callable(source):
+                at = np.einsum("qa,ad->qd", lam, geo[cell])
+                values = np.asarray(source(at), dtype=float)
+                if values.size == 1:
+                    values = np.full(points.shape[0], float(values.flat[0]))
+                if values.size != points.shape[0]:
+                    raise ValueError(
+                        "source callable must return one value per quadrature "
+                        f"point; expected {points.shape[0]}, got {values.size}"
+                    )
+            else:
+                values = np.asarray(source, dtype=float)
+                if values.ndim == 0:
+                    values = float(values)
+                elif values.shape == (n_cells,):
+                    values = float(values[cell])
+                else:
+                    raise ValueError(
+                        "source must be a scalar, a "
+                        f"({n_cells},) array, or a callable; got shape "
+                        f"{values.shape}"
+                    )
+            rhs_p[press] += det[cell] * (weights * values) @ lam
 
         mass_rows.append(np.repeat(ids, n_local))
         mass_cols.append(np.tile(ids, n_local))
         mass_vals.append(local_mass.ravel())
-        div_rows.append(np.full(n_local, cell, dtype=np.int64))
-        div_cols.append(ids)
-        div_vals.append(local_div)
+        div_rows.append(np.repeat(press, n_local))
+        div_cols.append(np.tile(ids, press.size))
+        div_vals.append(local_div.ravel())
 
     if n_cells:
         mass = sp.coo_matrix(
@@ -293,7 +363,7 @@ def assemble_mixed_poisson(
                 np.concatenate(div_vals),
                 (np.concatenate(div_rows), np.concatenate(div_cols)),
             ),
-            shape=(n_cells, n_hdiv),
+            shape=(n_pressure, n_hdiv),
         ).tocsr()
     else:
         mass = sp.csr_matrix((n_hdiv, n_hdiv))
@@ -308,10 +378,10 @@ def assemble_mixed_poisson(
     div_i = divergence[:, boundary]
     matrix = sp.bmat([[mass_ff, div_f.T], [div_f, None]], format="csr")
     rhs = np.concatenate(
-        [-mass_fi @ prescribed[boundary], source_terms - div_i @ prescribed[boundary]]
+        [-mass_fi @ prescribed[boundary], rhs_p - div_i @ prescribed[boundary]]
     )
 
-    if pin_pressure and n_cells:
+    if pin_pressure and n_pressure:
         # Fix p_0 = 0; the pressure is otherwise determined up to a constant.
         pinned = matrix.tolil()
         index = int(free.size)
@@ -334,11 +404,12 @@ def assemble_mixed_poisson(
         order=order,
         n_hdiv=n_hdiv,
         n_cells=n_cells,
+        n_pressure=n_pressure,
         boundary=boundary,
         free=free,
         mass=mass,
         divergence=divergence,
-        source=source_terms,
+        source=rhs_p,
         flux=prescribed,
         matrix=matrix,
         rhs=rhs,

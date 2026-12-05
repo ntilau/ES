@@ -3,7 +3,7 @@
 ## Status summary
 
 **Branch:** `main`
-**Test suite:** 622 passed, 0 failed
+**Test suite:** 627 passed, 0 failed
 **Ruff:** clean on all files
 
 ## Completed phases
@@ -47,9 +47,13 @@ order-generic over `order=1,2`; the P1 coupling in `div_hdiv` remains documented
 LBB-stable. The mixed H(div)×H(grad) system is assembled by
 `fes/core/assemblers/hdiv.py` (`assemble_mixed_poisson`, `MixedPoissonSystem`,
 `hdiv_boundary_dofs`), validated on constant and linear manufactured fluxes.
-RT0×P0 is the lowest-order stable mixed pair. Remaining: CLI driver registration
+Both stable lowest pairs are assembled: RT0×P0 (order 1, piecewise-constant
+pressure) and RT1×P1 (order 2, nodal pressure with `div RT1 = P1`). The RT1
+path applies the full local-to-global `transform` as `Bᵀ K_loc B` for the mass
+and `(D_locᵀ B)` for the divergence rows, prescribes every boundary moment,
+and pins the first pressure node. Remaining: CLI driver registration
 (deferred: there is no `.poly` formulation/CLI data model for the mixed Poisson
-problem yet) and an RT1×P1 mixed-Poisson variant.
+problem yet).
 
 **Implementation steps:**
 
@@ -70,18 +74,26 @@ problem yet) and an RT1×P1 mixed-Poisson variant.
   one row per element, the stable companion to mass) are order-generic in
   `fes/core/element_matrix.py`. `div_hdiv` (RT×P1) remains for stabilized schemes
   but is documented as not LBB-stable.
-- **Assembler** — `fes/core/assemblers/hdiv.py` provides the mixed RT0×P0 Poisson
-  system (`assemble_mixed_poisson`, `MixedPoissonSystem`, `hdiv_boundary_dofs`):
-  prescribe normal flux on boundary entities, solve the symmetric saddle-point
-  system with the constant pressure mode pinned. Registered as a general utility,
-  not yet wired into the `.poly` CLI (no formulation/CLI data model for mixed
-  Poisson exists yet). An RT1×P1 variant is not yet implemented.
+- **Assembler** — `fes/core/assemblers/hdiv.py` provides the mixed Poisson
+  system for both stable pairs (`assemble_mixed_poisson`,
+  `MixedPoissonSystem`, `hdiv_boundary_dofs`): prescribe the boundary flux
+  moments, solve the symmetric saddle-point system with the constant pressure
+  mode pinned. `order=1` is RT0×P0 (pressure dof per cell); `order=2` is
+  RT1×P1, which applies each element's `HDivDOF.transform` as `Bᵀ M_loc B` for
+  the mass and `D_locᵀ B` for the divergence rows (`D_loc = div_hdiv(2, …)`),
+  expands the boundary set to every moment of the boundary entities, and
+  scatters the source into the nodal P1 right-hand side as `∫ f λ_a dx`.
+  `n_pressure` on the result records `n_cells` or `n_nodes` accordingly.
+  Registered as a general utility, not yet wired into the `.poly` CLI (no
+  formulation/CLI data model for mixed Poisson exists yet).
 - **Tests** — (a) `tests/test_hdiv.py`: 18 tests — RT0 flux identities, SPD mass,
-  patch tests, signs; (b) `tests/test_hdiv_mixed.py`: 12 tests reproducing constant
-  and linear manufactured fluxes exactly (2D and 3D); (c) `tests/test_hdiv_rt1.py`:
-  16 tests — DOF counts, reference moment identities, SPD mass and divergence
-  integrals on skewed/inverted elements, shared-moment continuity, and exact linear
-  field reconstruction on 2D/3D meshes.
+  patch tests, signs; (b) `tests/test_hdiv_mixed.py`: 17 tests reproducing
+  constant and linear manufactured fluxes exactly for both RT0×P0 and RT1×P1
+  (2D and 3D), plus block shapes, symmetry, and callable-source equivalence;
+  (c) `tests/test_hdiv_rt1.py`: 16 tests — DOF counts, reference moment
+  identities, SPD mass and divergence integrals on skewed/inverted elements,
+  shared-moment continuity, and exact linear field reconstruction on 2D/3D
+  meshes.
 
 **Effort:** hard — new function space, orientation bookkeeping, and a driver.
 
@@ -228,10 +240,10 @@ Source: `/home/nxf84797/Downloads/Code/pCELL/`
 
 ## Next steps
 
-The RT0 and RT1 kernels and the mixed H(div)×H(grad) assembler are in place
-(`fes/core/shape_hdiv.py`, `fes/core/dof.py`, `fes/core/assemblers/hdiv.py`;
-`tests/test_hdiv.py`, `tests/test_hdiv_mixed.py`, `tests/test_hdiv_rt1.py`).
-Next: driver registration once a CLI data model for mixed Poisson is decided
-(then an optional RT1×P1 mixed variant). Item (2), the p-multigrid
-preconditioner, is implemented — its follow-up list is in that section. After
-that, the lower-priority table above.
+The RT0 and RT1 kernels and both mixed H(div)×H(grad) assembler variants
+(RT0×P0 and RT1×P1) are in place (`fes/core/shape_hdiv.py`,
+`fes/core/dof.py`, `fes/core/assemblers/hdiv.py`; `tests/test_hdiv.py`,
+`tests/test_hdiv_mixed.py`, `tests/test_hdiv_rt1.py`).
+Next: driver registration once a CLI data model for mixed Poisson is decided.
+Item (2), the p-multigrid preconditioner, is implemented — its follow-up list
+is in that section. After that, the lower-priority table above.
