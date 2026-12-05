@@ -3,7 +3,7 @@
 ## Status summary
 
 **Branch:** `main`
-**Test suite:** 627 passed, 0 failed
+**Test suite:** 637 passed, 0 failed
 **Ruff:** clean on all files
 
 ## Completed phases
@@ -190,13 +190,56 @@ CLI parsing is covered in `tests/test_options.py` and `tests/test_cli.py`.
 
 **Effort:** hard (implemented).
 
-### 3. Lower-priority backlog
+### 3. 3D→2D mesh extraction (implemented)
+
+**Goal:** reuse one boundary patch of a 3D model — a port plane, a symmetry
+plane or a cross-section — as a stand-alone 2D problem without remeshing.
+
+**Status:** implemented in `fes/mesh/extract.py` as
+`mesh2d_from_mesh3d(mesh3d, label, *, project=True, edge_label=0,
+materials=None, boundaries=None, name=None)`. It returns a new
+`Mesh2D` built from `mesh3d.faces_with_label(label)`:
+
+- **Renumbering.** Only the nodes used by the selected faces are kept, sorted
+  by ascending source id, so the mapping is deterministic and independent of
+  the face order. The 3D `tet_faces` table is built if missing.
+- **Face attributes.** Each 2D face inherits the regional label of its
+  lowest-id adjacent tetrahedron (`tet_labels`), so `material_for_face`
+  resolves through a copy of the 3D material table exactly as it did in 3D.
+- **Connectivity.** The outline of the group — edges used by exactly one
+  selected face — becomes the PLC segment set (`n_boundary_edges`), sorted
+  and tagged with `edge_label`; edges shared by two selected faces are
+  interior and are derived by `Mesh2D.build_2d_edge_connectivity`, which also
+  fills `face_edges`. Face node indices are sorted as `normalize_order`
+  requires.
+- **Geometry.** A best-fit plane is computed by SVD and the group is checked
+  for coplanarity (relative tolerance `1e-9`). Groups in a `z = const` plane
+  keep their `x`/`y` coordinates verbatim; other planar orientations are
+  rotated into the `xy` plane with a deterministically signed orthonormal
+  frame. A non-planar group raises `ValueError`; `project=False` keeps the
+  raw 3D coordinates for callers that project themselves.
+- **Metadata.** Materials are copied by default (or replaced through
+  `materials`), `boundaries` defaults to empty because the 3D
+  `#Boundaries` entries label face groups rather than their outlines, and
+  the name defaults to `"<mesh name>[<label>]"`.
+
+**Tests:** `tests/test_mesh_extract.py` (10 tests): counts, face labels and
+outline/interior edge markers of a labelled square base; the `face_edges`
+columns resolve to the geometric edges; ascending renumbering in the
+presence of unreferenced nodes; missing-label and non-planar errors; a
+rotated plane is projected with pairwise distances and areas preserved;
+`project=False` preserves the source coordinates; `edge_label` validation;
+name/material/boundary overrides; and the extracted mesh feeds the mixed
+Poisson assembler (mass/divergence blocks, four boundary DOFs).
+
+**Effort:** medium (implemented).
+
+### 4. Lower-priority backlog
 
 | Feature | Target area in `fes/` | Effort |
 |---|---|---|
 | `em_et_fd` — in-plane (transverse) E, 2D vector edge-element solver | new 2D assembler + port BCs | Medium |
 | 2D eigenmode solver with multilevel mode projection (extends the single-level `em_e_tl_eig`) | `fes/core/assemblers/em_e_tl_eig.py` + projection operators | Medium–Hard |
-| 3D→2D extraction — `mesh2d_from_mesh3d(mesh3d, label)` builds and returns a new `Mesh2D` from the 3D faces carrying the given `label` (isolate the labelled face group and emit its 2D mesh) | `fes/mesh/` (new extraction routine) | Medium |
 | ANSYS `.ansys` mesh reader — **blocked**: no sample files to validate against | `fes/mesh/` | Medium |
 | Modified electrostatic solver (two-pass run with a tensor-material property handler) | `fes/core/assemblers/em_e_qs.py` variant | Low |
 
@@ -246,4 +289,6 @@ The RT0 and RT1 kernels and both mixed H(div)×H(grad) assembler variants
 `tests/test_hdiv_mixed.py`, `tests/test_hdiv_rt1.py`).
 Next: driver registration once a CLI data model for mixed Poisson is decided.
 Item (2), the p-multigrid preconditioner, is implemented — its follow-up list
-is in that section. After that, the lower-priority table above.
+is in that section. Item (3), the 3D→2D face-group extraction, is implemented
+in `fes/mesh/extract.py`. The remaining lower-priority table above lists the
+next candidates.
