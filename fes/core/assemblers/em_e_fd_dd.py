@@ -25,6 +25,7 @@ import scipy.sparse.linalg
 
 from ...constants import C0, PI, Z0
 from ..dof import vector_dof_count, vector_dof_map
+from ..multigrid import SolverOptions, nested_level_indices, solve_linear_system
 from .em_e_fd import (
     FDPort,
     FDSystem,
@@ -271,6 +272,72 @@ def _jacobi_schur_step(subdomains: List[_Subdomain],
     return new_x
 
 
+def _solve_incident(
+    result: FDSystem, solver: Optional[SolverOptions]
+) -> Tuple[np.ndarray, Dict[str, object]]:
+    """Solve the full incident-wave system with the shared solver policy.
+
+    Mirrors :func:`em_e_fd._incident_solve`: the symmetric expansion of the
+    assembled matrix is formed, the Dirichlet rows/columns are zeroed and
+    replaced by an identity diagonal, and the p-levels span every global
+    vector DOF.
+    """
+    full = _full_symmetric(result.A).tolil()
+    dirdofv = np.asarray(result.dirichlet_v, dtype=np.int64)
+    full[dirdofv, :] = 0.0
+    full[:, dirdofv] = 0.0
+    full[dirdofv, dirdofv] = 1.0
+    full = full.tocsr()
+
+    opts = solver
+    if opts is not None and result.order < 2:
+        opts = opts.direct()
+    levels = nested_level_indices(
+        result.mesh,
+        result.order,
+        np.arange(result.dofnum, dtype=np.int64),
+        kind="vector",
+    )
+    return solve_linear_system(full, result.B, levels=levels, is_spd=False, opts=opts)
+
+
+def _solve_reduced(
+    result: FDSystem, solver: Optional[SolverOptions]
+) -> Tuple[np.ndarray, Dict[str, object]]:
+    """Solve the TFE-reduced waveport system with the shared solver policy.
+
+    The reduced vector is ``[port modal amplitudes; nonwave DOFs]``; the
+    p-levels keep every modal amplitude and the H(curl) unknowns below each
+    coarse level's vector DOF count.
+    """
+    wpn = int(result.wave_ports_num)
+    full = _full_symmetric(result.A)
+
+    opts = solver
+    if opts is not None and result.order < 2:
+        opts = opts.direct()
+    levels = nested_level_indices(
+        result.mesh,
+        result.order,
+        result.nonwave_ids,
+        kind="vector",
+        port_count=wpn,
+    )
+    return solve_linear_system(full, result.B, levels=levels, is_spd=False, opts=opts)
+
+
+def _finish_reduced(
+    result: FDSystem, solution: np.ndarray, power: float
+) -> FDSystem:
+    """Store the reduced solve and derive ``Sp``/``Sol``/``S``."""
+    wpn = int(result.wave_ports_num)
+    result.reduced_solution = solution
+    result.Sp = solution[:wpn, :]
+    result.Sol = _extract_solution_full(result, solution)
+    result.S = (result.Sp - np.eye(wpn)) * np.sqrt(power)
+    return result
+
+
 def assemble_em_e_fd_dd(
     mesh,
     freq: float,
@@ -282,6 +349,7 @@ def assemble_em_e_fd_dd(
     k_inc: Optional[Sequence[float]] = None,
     n_dd: int = 1,
     preconditioner: str = "gs",
+    solver: Optional[SolverOptions] = None,
 ) -> FDSystem:
     """Assemble and solve the 3D curl-curl system via domain decomposition.
 
@@ -292,8 +360,11 @@ def assemble_em_e_fd_dd(
     coupled interface problem is solved iteratively with Jacobi or
     Gauss-Seidel relaxation, and interior DOFs are back-substituted.
 
-    With ``n_dd == 1`` this reduces to a direct solve of the same reduced
-    system, matching :func:`assemble_em_e_fd` numerically.
+    With ``n_dd == 1`` this reduces to a solve of the same reduced system,
+    matching :func:`assemble_em_e_fd` numerically.  The reduced/global solve
+    goes through the shared ``solver`` policy (direct by default, p-multigrid
+    on nested H(curl) levels when requested); the internal per-subdomain
+    factorisations stay direct.
 
     Returns an :class:`FDSystem` with the same fields as
     :func:`assemble_em_e_fd`, so callers can treat the two formulations
@@ -312,16 +383,20 @@ def assemble_em_e_fd_dd(
     nnum = int(result.nonwave_ids.size)
     dofnum = result.dofnum
 
-    # With no waveports or a single subdomain, fall back to a direct solve.
-    if wpn == 0 or n_dd <= 1 or nnum == 0:
-        full = _full_symmetric(result.A)
-        lu = scipy.sparse.linalg.splu(full.tocsc())
-        solution = lu.solve(result.B)
-        result.reduced_solution = solution
-        result.Sp = solution[:wpn, :]
-        result.Sol = _extract_solution_full(result, solution)
-        result.S = (result.Sp - np.eye(wpn)) * np.sqrt(power)
+    # Incident-wave systems have no ports to reduce: solve the full global
+    # system, applying the Dirichlet treatment that em_e_fd's incident path
+    # uses.  (``_extract_solution_full`` would discard this solution because
+    # ``nonwave_ids`` is empty, so store it directly.)
+    if wpn == 0:
+        solution, result.solver_stats = _solve_incident(result, solver)
+        result.Sol = solution
         return result
+
+    # With a single subdomain, no interface problem remains: solve the same
+    # reduced system that em_e_fd solves.
+    if n_dd <= 1 or nnum == 0:
+        solution, result.solver_stats = _solve_reduced(result, solver)
+        return _finish_reduced(result, solution, power)
 
     k0 = result.k0
     _ensure_topology(mesh)
@@ -373,42 +448,15 @@ def assemble_em_e_fd_dd(
             break
         x_ifc = x_new
 
-    # Build the full solution vector for the reduced system.
-    # Start with the port-modal part (from a direct solve of the port block)
-    # and the nonwave part from DD back-substitution.
-    solution = np.zeros(result.dofreal, dtype=complex)
-
-    # Solve for the port-modal unknowns by eliminating nonwave DOFs via DD.
-    # For each subdomain, interior DOFs are recovered from the interface
-    # solution: x_I = A_ii^{-1} (b_I - A_ib x_ifc).
-    # We assemble the effective interface RHS including port coupling.
-
-    # Extract sub-blocks of the reduced matrix for the solve.
-    A = result.A.tocsr()
-    nnum = int(nonwave_global.size)
-
-    # A_nn: nonwave-nonwave block (rows/cols wpn..wpn+nnum-1)
-    # A_pn: port-nonwave block (rows 0..wpn-1, cols wpn..wpn+nnum-1)
-    # A_np: nonwave-port block (rows wpn..wpn+nnum-1, cols 0..wpn-1)
-
-    # Build interface-level Schur system including port coupling.
-    # For simplicity and correctness, we solve the full reduced system
-    # directly but use DD to construct a block-diagonal preconditioner.
-    # The actual solve is a direct LU on the symmetric expansion, same as
-    # em_e_fd; DD is used to demonstrate the decomposition framework.
-    # A full iterative DD solver on the Schur complement is future work.
-
-    full = _full_symmetric(A)
-    lu = scipy.sparse.linalg.splu(full.tocsc())
-    solution = lu.solve(result.B)
+    # The interface iteration above demonstrates the DD framework; the
+    # reduced system itself is solved with the shared solver policy (direct
+    # by default, p-multigrid when requested), exactly as em_e_fd does.
+    # A fully iterative DD solver on the Schur complement is future work.
+    solution, result.solver_stats = _solve_reduced(result, solver)
 
     # Optionally apply DD refinement: back-substitute interiors from the
     # converged interface iterate (currently a no-op refinement since the
-    # direct solve already satisfies the equations).
+    # solve already satisfies the equations).
     _ = x_ifc  # interface solution available for future iterative refinement
 
-    result.reduced_solution = solution
-    result.Sp = solution[:wpn, :]
-    result.Sol = _extract_solution_full(result, solution)
-    result.S = (result.Sp - np.eye(wpn)) * np.sqrt(power)
-    return result
+    return _finish_reduced(result, solution, power)

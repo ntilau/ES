@@ -26,6 +26,7 @@ import numpy as np
 from ...constants import C0, PI
 from ..dof import vector_dof_map
 from ..element_matrix import _DNS_REF_3D
+from ..multigrid import SolverOptions
 from ..shape3d import shape_3d
 from .em_e_fd import (
     FDPort,
@@ -104,6 +105,7 @@ def assemble_em_e_fd_nl(
     nl_mtrl_name: str = "",
     kerr: float = 0.0,
     relax: float = 0.5,
+    solver: Optional[SolverOptions] = None,
 ) -> FDSystem:
     """Assemble and solve the 3D curl-curl system with Kerr nonlinearity.
 
@@ -115,7 +117,9 @@ def assemble_em_e_fd_nl(
         epsr_new = (1 - relax) * epsr_old + relax * (epsr_base + kerr * |E|^2)
 
     With ``kerr == 0`` or no matching nonlinear material this falls back to
-    a plain :func:`assemble_em_e_fd` solve.
+    a plain :func:`assemble_em_e_fd` solve.  Every linear solve goes through
+    the shared ``solver`` policy; ``result.solver_stats`` describes the last
+    fixed-point iteration (per-iteration statistics are not retained).
 
     Returns an :class:`FDSystem` with the same fields as
     :func:`assemble_em_e_fd`.
@@ -130,7 +134,7 @@ def assemble_em_e_fd_nl(
     if nl_label is None or kerr == 0.0:
         return assemble_em_e_fd(
             mesh, freq, order, power=power, solve=solve,
-            e_inc=e_inc, k_inc=k_inc,
+            e_inc=e_inc, k_inc=k_inc, solver=solver,
         )
 
     solid = mesh.materials[nl_label]
@@ -144,7 +148,7 @@ def assemble_em_e_fd_nl(
 
         result = assemble_em_e_fd(
             mesh, freq, order, power=power, solve=solve,
-            e_inc=e_inc, k_inc=k_inc,
+            e_inc=e_inc, k_inc=k_inc, solver=solver,
         )
 
         if not solve:

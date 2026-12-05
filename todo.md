@@ -198,11 +198,26 @@ reproduces the direct solution to round-off. Option and CLI parsing is covered i
 `tests/test_options.py` and `tests/test_cli.py`. `tools/bench_multigrid.py`
 reproduces the timing table (`--json`, `--no-direct`).
 
+`em_e_fd_dd` and `em_e_fd_nl` share the same solver policy as `em_e_fd`. Both are
+pure H(curl) vector systems, so their levels come from
+`nested_level_indices(kind="vector")`; `mixed_level_indices` remains specific to
+the combined A-V space. The DD incident fallback now applies the Dirichlet
+row/column zeroing + identity diagonal before solving the full vector system and
+stores `Sol` directly (it previously solved the raw singular matrix and then
+discarded the solution through `_extract_solution_full`). The reduced waveport
+fallback (`n_dd <= 1` or no nonwave DOFs) and the `n_dd > 1` final solve both run
+through `solve_linear_system` with `nonwave_ids` and `port_count=wpn`; the
+per-subdomain `A_ii` LU in `_jacobi_schur_step` stays direct. The Kerr
+fixed-point wrapper forwards `solver` to its fallback and to every reassembly, so
+`result.solver_stats` describe the final iteration. `tests/test_em_e_fd_dd.py`
+covers the incident fallback (direct and GMRES-MG), the WR90 order-1 reduced and
+final-solve paths, the order-2 `[11608, 1938]` reduced levels, and the slow
+`n_dd=2` GMRES-MG run; `tests/test_em_e_fd_nl.py` covers the `kerr == 0`
+fallback and a `kerr = 1e-3` fixed point; `tests/test_drivers.py` checks that
+`+mg` reaches `solver_stats` through both drivers.
+
 **Remaining follow-ups.**
 
-- `em_e_fd_dd` / `em_e_fd_nl`: route their remaining direct `splu` solves through
-  `solve_linear_system`, using `mixed_level_indices` for the scalar/vector
-  unknowns.
 - Chebyshev or symmetric Gauss-Seidel smoothing (the natural fix for the p=4
   iteration count).
 - Optional permutation of the cubic block so order 4 can use the order-3 coarse level.
@@ -308,9 +323,9 @@ The RT0 and RT1 kernels and both mixed H(div)×H(grad) assembler variants
 `fes/core/dof.py`, `fes/core/assemblers/hdiv.py`; `tests/test_hdiv.py`,
 `tests/test_hdiv_mixed.py`, `tests/test_hdiv_rt1.py`).
 Next: driver registration once a CLI data model for mixed Poisson is decided.
-Item (2), the p-multigrid preconditioner, is implemented and now covers the
-mixed A-V formulation (`em_av_fd`) through the scalar/vector level pairs; its
-remaining follow-ups (`em_e_fd_dd`/`em_e_fd_nl`, smoother and hierarchy
-extensions) are listed in that section. Item (3), the 3D→2D face-group
+Item (2), the p-multigrid preconditioner, is implemented and covers the mixed
+A-V formulation (`em_av_fd`) through the scalar/vector level pairs and the
+`em_e_fd_dd`/`em_e_fd_nl` vector paths; its remaining follow-ups (smoother and
+hierarchy extensions) are listed in that section. Item (3), the 3D→2D face-group
 extraction, is implemented in `fes/mesh/extract.py`. The remaining
 lower-priority table above lists the next candidates.

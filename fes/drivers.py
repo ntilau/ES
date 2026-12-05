@@ -637,6 +637,7 @@ def run_em_e_fd_dd(plan: api.RunPlan, log=None) -> SolverResult:
     """
     options = plan.options
     result = _new_result(plan)
+    solver_opts = SolverOptions.from_options(options, spd=False)
 
     if options.nl:
         result.notes.append("+nl harmonic balance is not ported yet (Phase 10)")
@@ -665,6 +666,7 @@ def run_em_e_fd_dd(plan: api.RunPlan, log=None) -> SolverResult:
             n_dd=options.n_dd or 1,
             preconditioner=options.dd_preconditioner or "gs",
             solve=not options.matlab,
+            solver=solver_opts,
         )
         result.systems.append(system)
         if log is not None:
@@ -724,6 +726,7 @@ def run_em_e_fd_nl(plan: api.RunPlan, log=None) -> SolverResult:
     """
     options = plan.options
     result = _new_result(plan)
+    solver_opts = SolverOptions.from_options(options, spd=False)
 
     t_mesh = time.perf_counter()
     mesh = _mesh_for_plan(plan)
@@ -751,6 +754,7 @@ def run_em_e_fd_nl(plan: api.RunPlan, log=None) -> SolverResult:
             kerr=options.kerr,
             relax=options.relax,
             solve=not options.matlab,
+            solver=solver_opts,
         )
         result.systems.append(system)
         if log is not None:
